@@ -17,3 +17,15 @@ Existing keys such as `status`, `prediction`, `note` and `warning` are kept.
 | `INTERNAL_ERROR` | Any endpoint (HTTP 500) | Unexpected server error; details are only in the server log. |
 
 Clients should branch on `error_code`, not on the message text.
+
+## Upload validation responses
+
+Upload routes accept JPEG, PNG and WebP only. Failures return a fixed message and never contain raw exception text.
+
+| Status | Cause | Message |
+| --- | --- | --- |
+| 413 | Empty upload, or stream exceeds `MAX_UPLOAD_MB` (default 10 MB) | `Image must be between 1 byte and N MB.` |
+| 415 | Declared content type is not JPEG/PNG/WebP | `Upload a PNG, JPEG, or WebP image.` |
+| 415 | File bytes do not match the declared image signature | `File content does not match the declared image type.` |
+| 422 | Image width or height exceeds `MAX_IMAGE_DIMENSION` (default 10000), or pixel count exceeds `MAX_IMAGE_PIXELS` (default 25000000) | `Image dimensions or pixel count exceed the allowed limit.` |
+| 422 | Truncated, corrupted or otherwise unreadable image | `The uploaded file is not a readable image.` |

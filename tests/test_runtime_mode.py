@@ -93,9 +93,13 @@ def test_analyze_mode_follows_config(monkeypatch, demo, expected):
     deepfake.analyze_deepfake = lambda image: {"status": "unavailable"}
     monkeypatch.setitem(sys.modules, "backend.services.deepfake_service", deepfake)
 
+    from io import BytesIO
+    from PIL import Image
+    buffer = BytesIO()
+    Image.new("RGB", (8, 8), (255, 255, 255)).save(buffer, format="PNG")
     response = client.post(
         "/api/analyze",
-        files={"document": ("doc.png", b"fake-png-bytes", "image/png")},
+        files={"document": ("doc.png", buffer.getvalue(), "image/png")},
     )
     assert response.status_code == 200
     assert response.json()["mode"] == expected
