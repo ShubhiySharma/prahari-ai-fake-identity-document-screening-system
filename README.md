@@ -76,6 +76,7 @@ Then open `http://localhost:8000`.
 | POST | `/api/deepfake` | Face/deepfake adapter only |
 | POST | `/api/face-match` | Reserved independent face-match API |
 | GET | `/api/result/{id}` | Stored result JSON |
+| GET | `/api/audit/runs` | Paginated, non-sensitive screening metadata from the local SQLite audit index |
 | POST | `/api/train/evaluate` | Honest baseline status; does not invent metrics |
 
 ### Error codes
@@ -92,6 +93,14 @@ traces. They carry a stable `error_code` plus a fixed message (in `note`,
 | `IDENTITY_MODEL_UNAVAILABLE` | Identity verification model could not be loaded |
 | `FORENSICS_MODEL_UNAVAILABLE` | Forensics deepfake checkpoint could not be loaded |
 | `INTERNAL_ERROR` | Unexpected server error (generic 500) |
+
+### Audit index
+
+Each successful `POST /api/analyze` run writes one row to a local SQLite database at `AUDIT_DB_PATH` (default `results/audit.sqlite`). The schema stores only non-sensitive metadata: result ID, UTC creation timestamp, runtime mode, risk level and score, manual-review flag, signal statuses (tampering, identity, deepfake, validation) and an optional error code or request ID. It stores no raw OCR text, field values, image bytes, uploaded file names, file paths, selfie data or API keys.
+
+`GET /api/audit/runs?limit=50&offset=0` returns metadata newest first. `limit` must be between 1 and 200, and `offset` must be 0 or greater; invalid values return HTTP 422. The endpoint never returns files or OCR content. Schema initialization is automatic and idempotent, using Python's standard `sqlite3` module. If the database cannot be opened or written, the error is logged server-side and `/api/analyze` still returns its normal result. This route is a local prototype route; when API-key protection or a production auth layer is enabled, protect it with the same policy as the other `/api/*` routes.
+
+`backend.services.audit_store.purge_runs(before)` deletes metadata rows older than a cutoff and returns the deleted count. It is a documented hook for the scheduled file-retention work in issue #14; this feature does not run a scheduler itself.
 
 ## Data, models, and evaluation
 

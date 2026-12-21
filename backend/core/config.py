@@ -55,5 +55,7 @@ def engine_availability() -> dict[str, bool]:
     }
 DEEPFAKE_MODEL_ID = os.getenv("DEEPFAKE_MODEL_ID", "dima806/deepfake_vs_real_image_detection")
 HF_HOME = os.getenv("HF_HOME", str(ROOT / ".hf-cache"))
+# Non-sensitive screening metadata index. Created lazily by audit_store.
+AUDIT_DB_PATH = Path(os.getenv("AUDIT_DB_PATH", str(RESULTS / "audit.sqlite")))
 for directory in (UPLOADS, RESULTS):
     directory.mkdir(parents=True, exist_ok=True)
