@@ -51,6 +51,13 @@ Confusion matrix (overall): not measured
 
 - Decision threshold: not measured (the harness default is 0.5 until calibrated)
 
+## Input quality gate
+
+- `IDENTITY_MIN_DETECTION_SCORE` (default `0.0`, disabled) rejects faces below a minimum detector confidence.
+- `IDENTITY_MIN_FACE_SIZE_PX` (default `0`, disabled) rejects faces whose crop is smaller than the limit, measured as `min(bbox_width, bbox_height)`.
+- Failing either gate returns `status: LOW_QUALITY_FACE`, `decision: UNKNOWN` and null probabilities. It is never classified as `MATCH` or `MISMATCH`, and risk assessment requires manual review (or `HIGH` when tampering is also detected).
+- Defaults are disabled for backward compatibility and are configuration values, not calibrated accuracy claims.
+
 ## Known limits
 
 - No trained checkpoint is published in this repository, so no number here can

@@ -35,6 +35,42 @@ def parse_demo_mode(value: str | None) -> bool:
 DEMO_MODE = parse_demo_mode(os.getenv("DEMO_MODE"))
 
 
+def parse_score_threshold(name: str, value: str | None, default: float) -> float:
+    """Parse a score threshold in [0, 1], failing loudly on bad values."""
+    if value is None or not value.strip():
+        return default
+    try:
+        parsed = float(value.strip())
+    except ValueError:
+        raise ValueError(f"{name} must be a number between 0 and 1, got {value!r}") from None
+    if not 0.0 <= parsed <= 1.0:
+        raise ValueError(f"{name} must be a number between 0 and 1, got {value!r}")
+    return parsed
+
+
+def parse_non_negative_int(name: str, value: str | None, default: int) -> int:
+    """Parse a non-negative integer setting, failing loudly on bad values."""
+    if value is None or not value.strip():
+        return default
+    try:
+        parsed = int(value.strip())
+    except ValueError:
+        raise ValueError(f"{name} must be a non-negative integer, got {value!r}") from None
+    if parsed < 0:
+        raise ValueError(f"{name} must be a non-negative integer, got {value!r}")
+    return parsed
+
+
+# Identity face-quality thresholds. Default 0 disables each gate so existing
+# behaviour stays unchanged until calibrated defaults are approved.
+IDENTITY_MIN_DETECTION_SCORE = parse_score_threshold(
+    "IDENTITY_MIN_DETECTION_SCORE", os.getenv("IDENTITY_MIN_DETECTION_SCORE"), 0.0
+)
+IDENTITY_MIN_FACE_SIZE_PX = parse_non_negative_int(
+    "IDENTITY_MIN_FACE_SIZE_PX", os.getenv("IDENTITY_MIN_FACE_SIZE_PX"), 0
+)
+
+
 def runtime_mode(demo_mode: bool | None = None) -> str:
     """The single place the reported mode string comes from."""
     if demo_mode is None:
