@@ -36,6 +36,21 @@ unseen manipulation categories separately. The command writes
 `reports/deepfake_evaluation.json` and `reports/deepfake_evaluation.csv`, each
 recorded with the command that produced it and the dataset path and SHA-256.
 
+To score images with the repository deepfake adapter instead of a precomputed
+`score` column:
+
+```bash
+python -m evaluation.evaluate_deepfake --data path/to/faces.csv --scorer deepfake --out reports/
+```
+
+This mode is optional and manual: it needs the `requirements-ai.txt` packages
+and a configured `DEEPFAKE_MODEL_ID` checkpoint, and it never downloads weights
+in tests or CI. The score is the adapter's manipulated/synthetic class
+probability. Rows with a missing path, unreadable image, no detected face or an
+unavailable model are reported as unscored with a reason and excluded from
+metrics; the report records the scorer and model provenance plus unscored
+counts. No score or metric is invented for missing artifacts.
+
 ## Measured metrics
 
 | Subset | Accuracy | Precision | Recall | F1 | ROC AUC | Support |

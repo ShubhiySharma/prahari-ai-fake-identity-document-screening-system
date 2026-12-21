@@ -25,10 +25,11 @@ import csv
 import hashlib
 import json
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable
 
+from evaluation import scorers
 from evaluation.metrics import classification_metrics
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -204,6 +205,7 @@ def evaluate_records(
         result: dict[str, Any] = {
             "items": len(rows),
             "scored_items": len(scored),
+            "unscored_items": len(rows) - len(scored),
             "metrics": None,
         }
         if not scored:
@@ -239,27 +241,33 @@ def write_reports(
 
     json_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
+    scorer_name = (report.get("scorer") or {}).get("name", "")
+
+    def csv_row(prefix: list[Any], subset: dict[str, Any]) -> list[Any]:
+        metrics = subset["metrics"] or {}
+        return [
+            *prefix,
+            subset["items"],
+            subset["scored_items"],
+            metrics.get("accuracy"),
+            metrics.get("precision"),
+            metrics.get("recall"),
+            metrics.get("f1"),
+            metrics.get("roc_auc"),
+            scorer_name,
+            subset.get("unscored_items", subset["items"] - subset["scored_items"]),
+        ]
+
     with csv_path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
         writer.writerow(
             ["subset", "category", "items", "scored_items", "accuracy", "precision",
-             "recall", "f1", "roc_auc"]
+             "recall", "f1", "roc_auc", "scorer", "unscored_items"]
         )
         for subset_name in ("overall", "seen", "unseen"):
-            subset = report["subsets"][subset_name]
-            metrics = subset["metrics"] or {}
-            writer.writerow(
-                [subset_name, "", subset["items"], subset["scored_items"],
-                 metrics.get("accuracy"), metrics.get("precision"),
-                 metrics.get("recall"), metrics.get("f1"), metrics.get("roc_auc")]
-            )
+            writer.writerow(csv_row([subset_name, ""], report["subsets"][subset_name]))
         for category, subset in sorted(report["per_category"].items()):
-            metrics = subset["metrics"] or {}
-            writer.writerow(
-                ["category", category, subset["items"], subset["scored_items"],
-                 metrics.get("accuracy"), metrics.get("precision"),
-                 metrics.get("recall"), metrics.get("f1"), metrics.get("roc_auc")]
-            )
+            writer.writerow(csv_row(["category", category], subset))
     return json_path, csv_path
 
 
@@ -269,11 +277,32 @@ def build_report(
     command: str,
     seen_categories: Iterable[str],
     threshold: float,
+    scorer: scorers.Scorer | None = None,
 ) -> dict[str, Any]:
+    if scorer is None:
+        scorer = scorers.PrecomputedScorer()
     splits = resolve_splits(dataset.records)
     test_records = splits.get("test", [])
     if not test_records:
         raise ValueError("dataset has no records in the test split")
+
+    base_dir = dataset.path.parent
+    scored_records: list[Record] = []
+    unscored_records: list[dict[str, str]] = []
+    for record in test_records:
+        outcome = scorer.score(record, base_dir)
+        if outcome.score is None:
+            scored_records.append(replace(record, score=None))
+            unscored_records.append(
+                {
+                    "source_id": record.source_id,
+                    "category": record.category,
+                    "reason": outcome.reason or "unscored",
+                }
+            )
+        else:
+            scored_records.append(replace(record, score=float(outcome.score)))
+    test_records = scored_records
 
     evaluation = evaluate_records(test_records, seen_categories, threshold)
 
@@ -282,9 +311,14 @@ def build_report(
         rows = [row for row in test_records if row.category == category]
         per_category[category] = evaluate_records(rows, seen_categories, threshold)["overall"]
 
+    by_reason: dict[str, int] = {}
+    for item in unscored_records:
+        by_reason[item["reason"]] = by_reason.get(item["reason"], 0) + 1
+
     return {
         "model": model,
         "command": command,
+        "scorer": scorer.provenance(),
         "data": {
             "path": str(dataset.path),
             "sha256": dataset.sha256,
@@ -294,6 +328,11 @@ def build_report(
             "sizes": {name: len(rows) for name, rows in sorted(splits.items())},
             "sources": {name: len(source_groups(rows)) for name, rows in sorted(splits.items())},
             "overlap_check": "passed",
+        },
+        "unscored": {
+            "items": len(unscored_records),
+            "by_reason": dict(sorted(by_reason.items())),
+            "records": unscored_records,
         },
         "subsets": evaluation,
         "per_category": per_category,
@@ -336,6 +375,15 @@ def build_parser(model: str, description: str) -> argparse.ArgumentParser:
         default=0.5,
         help="decision threshold applied to the score (default: 0.5).",
     )
+    parser.add_argument(
+        "--scorer",
+        choices=list(scorers.available_scorers()),
+        default="precomputed",
+        help=(
+            "score source: precomputed dataset score column (default) or an optional "
+            "model scorer such as deepfake, which reads each record's image path."
+        ),
+    )
     return parser
 
 
@@ -347,16 +395,35 @@ def run(model: str, description: str, argv: list[str] | None = None) -> int:
 
     try:
         dataset = load_dataset(args.data)
+        scorer = scorers.get_scorer(args.scorer)
+        scorer.prepare()
         raw_args = sys.argv[1:] if argv is None else argv
         command = " ".join([sys.executable, "-m", f"evaluation.evaluate_{model}", *raw_args])
-        report = build_report(model, dataset, command, args.seen_categories, args.threshold)
+        report = build_report(
+            model,
+            dataset,
+            command,
+            args.seen_categories,
+            args.threshold,
+            scorer=scorer,
+        )
         json_path, csv_path = write_reports(report, args.out)
+    except scorers.ScorerUnavailable as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 3
     except (FileNotFoundError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
 
     overall = report["subsets"]["overall"]
     print(f"{model} evaluation on {dataset.path} ({dataset.sha256[:12]}...)")
+    scorer_meta = report.get("scorer") or {}
+    scorer_label = scorer_meta.get("name") or "unknown"
+    if scorer_meta.get("model"):
+        scorer_label += f" ({scorer_meta['model']})"
+    print(f"scorer: {scorer_label}")
+    if report["unscored"]["items"]:
+        print(f"unscored items: {report['unscored']['items']} (excluded from metrics)")
     print(f"split by source_id: {report['split']['sources']}")
     if overall["metrics"] is None:
         print(overall.get("note", "no metrics"))
