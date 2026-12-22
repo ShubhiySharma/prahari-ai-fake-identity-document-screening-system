@@ -162,8 +162,8 @@ def test_image_endpoints_return_expected_contracts(client, monkeypatch):
 def test_image_endpoints_reject_unreadable_images(client, route, fields):
     files = {field: _image_file(b"not an image") for field in fields}
     response = client.post(route, files=files)
-    assert response.status_code == 422
-    assert response.json()["detail"] == "The uploaded file is not a readable image."
+    assert response.status_code == 415
+    assert response.json()["detail"] == "File content does not match the declared image type."
 
 
 def test_upload_size_and_content_type_errors_are_stable(client, monkeypatch):

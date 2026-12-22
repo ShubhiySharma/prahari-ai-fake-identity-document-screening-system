@@ -1,3 +1,6 @@
+# File retention only. Audit metadata rows can be purged with the same cutoff
+# through backend.services.audit_store.purge_runs(cutoff); scheduled
+# retention policy is tracked separately in issue #14.
 from pathlib import Path
 from datetime import datetime, timedelta
 from backend.core.config import UPLOADS, RESULTS

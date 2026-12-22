@@ -82,6 +82,7 @@ Then open `http://localhost:8000`.
 | POST | `/api/deepfake` | Face/deepfake adapter only |
 | POST | `/api/face-match` | Reserved independent face-match API |
 | GET | `/api/result/{id}` | Stored result JSON |
+| GET | `/api/audit/runs` | Paginated, non-sensitive screening metadata from the local SQLite audit index |
 | POST | `/api/train/evaluate` | Honest baseline status; does not invent metrics |
 
 ### Error codes
@@ -98,6 +99,14 @@ traces. They carry a stable `error_code` plus a fixed message (in `note`,
 | `IDENTITY_MODEL_UNAVAILABLE` | Identity verification model could not be loaded |
 | `FORENSICS_MODEL_UNAVAILABLE` | Forensics deepfake checkpoint could not be loaded |
 | `INTERNAL_ERROR` | Unexpected server error (generic 500) |
+
+### Audit index
+
+Each successful `POST /api/analyze` run writes one row to a local SQLite database at `AUDIT_DB_PATH` (default `results/audit.sqlite`). The schema stores only non-sensitive metadata: result ID, UTC creation timestamp, runtime mode, risk level and score, manual-review flag, signal statuses (tampering, identity, deepfake, validation) and an optional error code or request ID. It stores no raw OCR text, field values, image bytes, uploaded file names, file paths, selfie data or API keys.
+
+`GET /api/audit/runs?limit=50&offset=0` returns metadata newest first. `limit` must be between 1 and 200, and `offset` must be 0 or greater; invalid values return HTTP 422. The endpoint never returns files or OCR content. Schema initialization is automatic and idempotent, using Python's standard `sqlite3` module. If the database cannot be opened or written, the error is logged server-side and `/api/analyze` still returns its normal result. When `API_KEY` is configured, this route requires the same `X-API-Key` header as the other protected `/api/*` routes.
+
+`backend.services.audit_store.purge_runs(before)` deletes metadata rows older than a cutoff and returns the deleted count. It is a documented hook for the scheduled file-retention work in issue #14; this feature does not run a scheduler itself.
 
 ## Data, models, and evaluation
 
@@ -120,7 +129,7 @@ Uploads are streamed to disk in chunks and stopped as soon as the byte limit (de
 
 ### Optional API key protection
 
-Set `API_KEY` in the environment to require a caller credential on protected `/api/*` routes. When `API_KEY` is unset or blank, the local demo behaviour is unchanged. When it is set, send `X-API-Key: <key>` on requests to `/api/analyze`, `/api/ocr`, `/api/tampering`, `/api/deepfake`, `/api/face-match`, `/api/v2/verify-identity`, `/api/train/evaluate`, `/api/result/{id}`, `/api/files/{filename}` and `/api/upload/{filename}`. A missing or wrong key returns HTTP 401 with the message `Invalid or missing API key.`. Comparisons are constant-time, and the key is never logged, echoed in responses, or written to stored results. Operational routes `/`, `/static/*`, `/demo/*`, `/api/health`, `/docs`, `/redoc` and `/openapi.json` stay reachable without a key. Swagger UI shows the `X-API-Key` header control for protected routes.
+Set `API_KEY` in the environment to require a caller credential on protected `/api/*` routes. When `API_KEY` is unset or blank, the local demo behaviour is unchanged. When it is set, send `X-API-Key: <key>` on requests to `/api/analyze`, `/api/ocr`, `/api/tampering`, `/api/deepfake`, `/api/face-match`, `/api/v2/verify-identity`, `/api/train/evaluate`, `/api/result/{id}`, `/api/audit/runs`, `/api/files/{filename}` and `/api/upload/{filename}`. A missing or wrong key returns HTTP 401 with the message `Invalid or missing API key.`. Comparisons are constant-time, and the key is never logged, echoed in responses, or written to stored results. Operational routes `/`, `/static/*`, `/demo/*`, `/api/health`, `/docs`, `/redoc` and `/openapi.json` stay reachable without a key. Swagger UI shows the `X-API-Key` header control for protected routes.
 
 The dashboard sends the header when `window.PRAHARI_API_KEY` is set to a non-empty string before `frontend/js/app.js` loads. This is only a lightweight deployment gate: a key embedded in browser JavaScript is visible to every browser user. It is not user authentication or authorization. Production deployments need a server-side auth layer and must never commit a real key.
 

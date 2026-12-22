@@ -7,7 +7,7 @@ from backend.core.executor import analysis_lifespan, run_analysis
 import uuid
 from pathlib import Path
 import cv2
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
 from PIL import Image, UnidentifiedImageError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.requests import Request
@@ -28,7 +28,9 @@ from backend.core.errors import ErrorCode, log_failure, public_message
 from backend.core.auth import require_api_key
 
 logger = logging.getLogger(__name__)
+from backend.schemas.audit import AuditRunsResponse
 from backend.schemas.results import AnalysisResponse
+from backend.services import audit_store
 from backend.services.preprocessing import preprocess
 from backend.services.ocr_service import extract_fields
 from backend.services.validation import validate
@@ -140,6 +142,33 @@ async def save_image(file: UploadFile) -> Path:
         raise
     return destination
 
+def _first_error_code(*payloads) -> str | None:
+    for payload in payloads:
+        if isinstance(payload, dict) and payload.get("error_code"):
+            return str(payload["error_code"])
+    return None
+
+
+def _audit_metadata(result_id: str, result: AnalysisResponse, risk_assessment: dict) -> dict:
+    """Whitelisted, non-sensitive metadata for the SQLite audit index."""
+    signals = risk_assessment.get("signals") or {}
+    validation_status = None
+    if isinstance(result.evidence_breakdown, dict):
+        validation_status = (result.evidence_breakdown.get("validation") or {}).get("status")
+    return {
+        "result_id": result_id,
+        "mode": result.mode,
+        "risk_level": result.screening_risk,
+        "risk_score": result.risk_score,
+        "requires_manual_review": result.requires_manual_review,
+        "tampering_status": signals.get("tampering"),
+        "identity_status": signals.get("identity"),
+        "deepfake_status": signals.get("deepfake"),
+        "validation_status": validation_status,
+        "error_code": _first_error_code(result.face_match, result.deepfake, result.ocr),
+    }
+
+
 def public_file(path: Path) -> str: return f"/api/files/{path.name}"
 
 @app.get("/api/files/{filename}", include_in_schema=False, dependencies=[Depends(require_api_key)])
@@ -222,7 +251,20 @@ def analyze_sync(original_path, selfie_path):
         disclaimer="Research/hackathon prototype. This assessment is not government verification or a legal determination of document authenticity.",
     )
     (RESULTS / f"{image_id}.json").write_text(result.model_dump_json(indent=2, exclude={'barcode': {'raw_value'}}), encoding="utf-8")
+    try:
+        audit_store.record_run(_audit_metadata(image_id, result, risk_assessment))
+    except Exception:
+        logger.exception("Audit metadata could not be recorded for result %s", image_id)
     return result
+
+
+@app.get("/api/audit/runs", response_model=AuditRunsResponse, dependencies=[Depends(require_api_key)])
+def audit_runs(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
+    try:
+        return audit_store.list_runs(limit=limit, offset=offset)
+    except Exception:
+        logger.exception("Audit index could not be read")
+        raise HTTPException(503, "Audit index is unavailable.") from None
 
 @app.get("/api/upload/{filename}", include_in_schema=False, dependencies=[Depends(require_api_key)])
 def upload_file(filename: str):
