@@ -8,6 +8,25 @@ UPLOADS = ROOT / "uploads"
 RESULTS = ROOT / "results"
 FRONTEND = ROOT / "frontend"
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "10")) * 1024 * 1024
+
+
+def parse_positive_int(name: str, value: str | None, default: int) -> int:
+    """Parse a positive integer setting, failing loudly on bad values."""
+    if value is None or not value.strip():
+        return default
+    try:
+        parsed = int(value.strip())
+    except ValueError:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}") from None
+    if parsed <= 0:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    return parsed
+
+
+# Decoded image bounds checked before full processing. Defaults allow
+# ordinary phone photos while rejecting decompression bombs.
+MAX_IMAGE_PIXELS = parse_positive_int("MAX_IMAGE_PIXELS", os.getenv("MAX_IMAGE_PIXELS"), 25_000_000)
+MAX_IMAGE_DIMENSION = parse_positive_int("MAX_IMAGE_DIMENSION", os.getenv("MAX_IMAGE_DIMENSION"), 10_000)
 _TRUE_VALUES = {"true", "1", "yes", "on"}
 _FALSE_VALUES = {"false", "0", "no", "off"}
 

@@ -1,5 +1,7 @@
 # AI-Based Fake Identity & Document Screening System
 
+[![CI](https://github.com/ShubhiySharma/prahari-ai-fake-identity-document-screening-system/actions/workflows/ci.yml/badge.svg)](https://github.com/ShubhiySharma/prahari-ai-fake-identity-document-screening-system/actions/workflows/ci.yml)
+
 An explainable local MVP for screening **synthetic/demo** identity documents. It combines OCR, basic consistency checks, an Error Level Analysis-inspired compression signal, face detection, a configurable risk engine, and an officer-style dashboard.
 
 > **Prototype disclaimer:** This is not an official government verification system, has no access to UIDAI or any government database, and does not determine legal authenticity. Every output is a screening cue for trained human review. Never upload real identity documents to this demo.
@@ -56,6 +58,10 @@ This adds InsightFace (face detection/embeddings), ONNX Runtime, PyTorch, Transf
 Open [http://127.0.0.1:8000](http://127.0.0.1:8000), upload `datasets/demo/demo_real_01.png`, and select **Analyze document**. API documentation is available at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
 
 If Windows does not have a `py` launcher, use the Python executable installed from python.org. For OCR, install EasyOCR (`pip install easyocr`, or via the optional AI install above); the adapter in `backend/services/ocr_service.py` uses it. Without EasyOCR the API still runs and returns an explicit OCR `unavailable` status instead of a made-up result. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full setup and test commands.
+
+## Checks
+
+GitHub Actions runs Ruff's fatal-error checks, Python and frontend syntax checks, an app import check, and the offline tests on every push and pull request. The regular test job uses `requirements.txt` only and excludes tests needing ignored model/data artifacts or the optional AI stack; Hugging Face model downloads are disabled. The optional deepfake adapter tests can be run manually with **Actions → CI → Run workflow**; that job installs `requirements-ai.txt` and keeps Hugging Face offline.
 
 ## Docker
 
@@ -119,7 +125,7 @@ For an actual training experiment:
 
 ## Security and privacy
 
-Uploads are image-decoded after MIME checking, size limited (default 10 MB), assigned UUID names, never executed, and served only through controlled routes. Do not log OCR content. `scripts/cleanup_uploads.py` removes artifacts older than 24 hours; schedule it locally or with your deployment scheduler. Use environment variables from `.env.example` for deployment configuration.
+Uploads are streamed to disk in chunks and stopped as soon as the byte limit (default 10 MB, `MAX_UPLOAD_MB`) is exceeded, so an oversize body is never buffered in memory. File signatures must match the declared JPEG/PNG/WebP type, and decoded dimensions and pixel count are checked before processing (defaults: `MAX_IMAGE_PIXELS=25000000`, `MAX_IMAGE_DIMENSION=10000`). Failed uploads return HTTP 413 (size), 415 (type or signature mismatch) or 422 (unreadable, truncated or over the dimension/pixel limit) and leave no partial file in `uploads/`. Valid files keep UUID names, original status codes and response shapes, are never executed, and are served only through controlled routes. Do not log OCR content. `scripts/cleanup_uploads.py` removes artifacts older than 24 hours; schedule it locally or with your deployment scheduler. Use environment variables from `.env.example` for deployment configuration.
 
 ### Optional API key protection
 
@@ -181,3 +187,10 @@ Run `pytest -q -s tests/test_concurrency.py` to measure health latency with two 
 The analysis response includes a `barcode` block. OpenCV decodes QR codes; install the optional `zxing-cpp` package (`pip install zxing-cpp`) for PDF417 and Code 128. Wheels are available for common platforms; source builds require a C++ toolchain. Missing optional support is reported separately as unavailable, while QR remains usable. A blank image reports not_detected. The service tries at most eight grayscale/rotation/scale variants with a two-second cooperative deadline checked between native calls (not a hard timeout). Raw payloads are returned in the immediate authenticated analysis response but omitted from saved result JSON. Comparison supports standalone identifier payloads, not arbitrary structured document formats. A mismatch is a manual-review warning, not an authenticity determination. No code or a match does not establish authenticity.
 
 Run `python -m pytest tests/test_barcode_service.py` for synthetic QR tests.
+
+
+### Localized compression evidence
+
+The existing global ELA estimate and verdict remain unchanged. Local evidence uses mean grayscale absolute JPEG recompression error per 32×32 block (partial edge blocks use their actual pixel count). Blocks exceeding median + max(3, 4 × 1.4826 × MAD) are grouped using eight-neighbor connectivity. Up to five boxes are ranked by strength: the peak block mean minus the median, divided by 18 and clipped to [0, 1], with ties ordered by top then left coordinate. Strength is a heuristic, not a calibrated probability. Coordinates are zero-based image pixels, with width and height extending to an exclusive end. White numbered outlines mark the regions on the existing heatmap. A low global estimate can coexist with local anomalies.
+
+JPEG resaving, screenshots, resizing, scan noise and ordinary texture can create false positives; uniform or consistently recompressed edits can be missed. These cues are not proof of manipulation. The generated-image runtime test prints elapsed time for a 2000×2000 image; measured results must be recorded after execution.

@@ -8,11 +8,22 @@ import uuid
 from pathlib import Path
 import cv2
 from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
+from PIL import Image, UnidentifiedImageError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.requests import Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from backend.core.config import FRONTEND, MAX_UPLOAD_BYTES, RESULTS, UPLOADS, ROOT, engine_availability, runtime_mode
+from backend.core.config import (
+    FRONTEND,
+    MAX_IMAGE_DIMENSION,
+    MAX_IMAGE_PIXELS,
+    MAX_UPLOAD_BYTES,
+    RESULTS,
+    UPLOADS,
+    ROOT,
+    engine_availability,
+    runtime_mode,
+)
 from backend.core.errors import ErrorCode, log_failure, public_message
 from backend.core.auth import require_api_key
 
@@ -33,6 +44,12 @@ app.mount("/static", StaticFiles(directory=str(FRONTEND)), name="static")
 app.mount("/demo", StaticFiles(directory=str(ROOT / "datasets" / "demo")), name="demo")
 
 ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
+UPLOAD_CHUNK_SIZE = 64 * 1024
+IMAGE_MAGIC = {
+    "image/jpeg": lambda head: head.startswith(b"\xff\xd8\xff"),
+    "image/png": lambda head: head.startswith(b"\x89PNG\r\n\x1a\n"),
+    "image/webp": lambda head: len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP",
+}
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
@@ -63,23 +80,66 @@ def health():
     return {"status": "ok", "mode": mode, "message": message,
             "engines": engine_availability()}
 
+def _validate_image_file(destination: Path) -> None:
+    """Check dimensions and readable pixels before OpenCV processing."""
+    try:
+        with Image.open(destination) as image:
+            width, height = image.size
+            if (
+                width <= 0
+                or height <= 0
+                or width > MAX_IMAGE_DIMENSION
+                or height > MAX_IMAGE_DIMENSION
+                or width * height > MAX_IMAGE_PIXELS
+            ):
+                raise HTTPException(422, "Image dimensions or pixel count exceed the allowed limit.")
+            image.load()
+    except HTTPException:
+        raise
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError, SyntaxError):
+        raise HTTPException(422, "The uploaded file is not a readable image.") from None
+
+
+def _validate_and_decode_image(destination: Path) -> None:
+    """Validate dimensions/pixels with Pillow and readability with OpenCV."""
+    _validate_image_file(destination)
+    if cv2.imread(str(destination)) is None:
+        raise HTTPException(422, "The uploaded file is not a readable image.")
+
+
 async def save_image(file: UploadFile) -> Path:
     if file.content_type not in ALLOWED_TYPES:
         raise HTTPException(415, "Upload a PNG, JPEG, or WebP image.")
-    payload = await file.read(MAX_UPLOAD_BYTES + 1)
-    if not payload or len(payload) > MAX_UPLOAD_BYTES:
-        raise HTTPException(413, f"Image must be between 1 byte and {MAX_UPLOAD_BYTES // 1024 // 1024} MB.")
-    return await run_analysis(app, store_image, payload, file.content_type)
-
-
-def store_image(payload: bytes, content_type: str) -> Path:
+    content_type = file.content_type
     image_id = uuid.uuid4().hex
     suffix = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}[content_type]
     destination = UPLOADS / f"{image_id}{suffix}"
-    destination.write_bytes(payload)
-    if cv2.imread(str(destination)) is None:
+    UPLOADS.mkdir(parents=True, exist_ok=True)
+    head = bytearray()
+    total = 0
+    try:
+        with destination.open("wb") as output:
+            while True:
+                chunk = await file.read(UPLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    raise HTTPException(413, f"Image must be between 1 byte and {MAX_UPLOAD_BYTES // 1024 // 1024} MB.")
+                if len(head) < 12:
+                    head.extend(chunk[: 12 - len(head)])
+                output.write(chunk)
+        if total == 0:
+            raise HTTPException(413, f"Image must be between 1 byte and {MAX_UPLOAD_BYTES // 1024 // 1024} MB.")
+        if not IMAGE_MAGIC[content_type](bytes(head)):
+            raise HTTPException(415, "File content does not match the declared image type.")
+        await run_analysis(app, _validate_and_decode_image, destination)
+    except HTTPException:
         destination.unlink(missing_ok=True)
-        raise HTTPException(422, "The uploaded file is not a readable image.")
+        raise
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
     return destination
 
 def _first_error_code(*payloads) -> str | None:

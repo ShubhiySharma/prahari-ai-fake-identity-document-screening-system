@@ -9,10 +9,50 @@ from backend.services.deepfake_model import predict
 
 logger = logging.getLogger(__name__)
 
+BLOCK_SIZE = 32
+MAX_REGIONS = 5
+
+
+def localize_regions(energy: np.ndarray) -> list[dict]:
+    """Rank connected blocks by excess mean absolute JPEG error."""
+    height, width = energy.shape
+    ys = np.arange(0, height, BLOCK_SIZE)
+    xs = np.arange(0, width, BLOCK_SIZE)
+    areas = np.minimum(BLOCK_SIZE, height - ys)[:, None] * np.minimum(BLOCK_SIZE, width - xs)[None, :]
+    sums = np.add.reduceat(np.add.reduceat(energy.astype(np.float64), ys, axis=0), xs, axis=1)
+    scores = sums / areas
+    median = float(np.median(scores))
+    mad = float(np.median(np.abs(scores - median)))
+    threshold = median + max(3.0, 4.0 * 1.4826 * mad)
+    mask = (scores > threshold).astype(np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    peaks = np.zeros(count, dtype=np.float64)
+    np.maximum.at(peaks, labels.ravel(), scores.ravel())
+    regions = []
+    for idx in range(1, count):
+        bx, by, bw, bh, _ = map(int, stats[idx])
+        x, y = bx * BLOCK_SIZE, by * BLOCK_SIZE
+        strength = round(min(1.0, float(peaks[idx] - median) / 18.0), 4)
+        regions.append({
+            "label": "Compression-inconsistency signal",
+            "x": x, "y": y,
+            "width": min(width, (bx + bw) * BLOCK_SIZE) - x,
+            "height": min(height, (by + bh) * BLOCK_SIZE) - y,
+            "strength": strength,
+        })
+    regions.sort(key=lambda region: (-region["strength"], region["y"], region["x"]))
+    regions = regions[:MAX_REGIONS]
+    for rank, region in enumerate(regions, 1):
+        region["rank"] = rank
+    return regions
+
+
 def analyze_tampering(image: np.ndarray) -> tuple[dict, np.ndarray]:
     """ELA-style compression signal, clearly labelled as a demo heuristic."""
     ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 88])
     recompressed = cv2.imdecode(encoded, cv2.IMREAD_COLOR) if ok else image
+    if recompressed is None:
+        recompressed = image
     diff = cv2.absdiff(image, recompressed)
     energy = cv2.cvtColor(diff, cv2.COLOR_BGR2GRAY)
     normalized = cv2.normalize(energy, None, 0, 255, cv2.NORM_MINMAX)
@@ -20,15 +60,21 @@ def analyze_tampering(image: np.ndarray) -> tuple[dict, np.ndarray]:
     overlay = cv2.addWeighted(image, .62, heat, .38, 0)
     estimate = round(min(0.85, float(np.mean(energy)) / 18), 2)
     prediction = "TAMPERED" if estimate >= 0.35 else "REAL"
-    region = {"label": "Compression-inconsistency signal", "x": 0, "y": 0, "width": image.shape[1], "height": image.shape[0], "strength": estimate}
+    regions = localize_regions(energy)
+    for region in regions:
+        x, y = region["x"], region["y"]
+        end = (x + region["width"] - 1, y + region["height"] - 1)
+        cv2.rectangle(overlay, (x, y), end, (255, 255, 255), 2)
+        cv2.putText(overlay, str(region["rank"]), (x, min(image.shape[0] - 1, y + 15)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
     return {
         "status": "CHECKED",
         "prediction": prediction,
         "mode": "DEMO HEURISTIC",
         "tamper_probability_estimate": estimate,
         "tamper_probability": estimate,
-        "suspicious_regions": [region],
-        "note": "Compression differences are a screening cue, not proof of manipulation."
+        "suspicious_regions": regions,
+        "note": "Compression differences are a screening cue, not proof of manipulation. Resaving, screenshots and scan noise can produce similar cues."
     }, overlay
 
 def analyze_face(image: np.ndarray) -> dict:
