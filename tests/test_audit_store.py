@@ -17,7 +17,10 @@ from backend.core import config
 from backend.main import app
 from backend.services import audit_store
 
-client = TestClient(app)
+@pytest.fixture()
+def client():
+    with TestClient(app) as test_client:
+        yield test_client
 
 
 def _meta(result_id="run-1", **overrides):
@@ -162,7 +165,7 @@ def _stub_analysis(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "backend.services.deepfake_service", deepfake)
 
 
-def test_analysis_records_audit_row_and_endpoint_lists_it(tmp_path, monkeypatch):
+def test_analysis_records_audit_row_and_endpoint_lists_it(client, tmp_path, monkeypatch):
     db = tmp_path / "custom" / "audit.sqlite"
     monkeypatch.setattr(config, "AUDIT_DB_PATH", db)
     _stub_analysis(monkeypatch, tmp_path)
@@ -195,7 +198,7 @@ def test_analysis_records_audit_row_and_endpoint_lists_it(tmp_path, monkeypatch)
     assert client.get("/api/audit/runs?offset=-1").status_code == 422
 
 
-def test_analysis_succeeds_when_audit_database_is_unavailable(tmp_path, monkeypatch, caplog):
+def test_analysis_succeeds_when_audit_database_is_unavailable(client, tmp_path, monkeypatch, caplog):
     blocker = tmp_path / "blocked"
     blocker.write_text("not a directory")
     monkeypatch.setattr(config, "AUDIT_DB_PATH", blocker / "audit.sqlite")
@@ -210,3 +213,17 @@ def test_analysis_succeeds_when_audit_database_is_unavailable(tmp_path, monkeypa
     assert response.json()["id"]
     assert "Audit metadata could not be recorded" in caplog.text
     assert "SECRET OCR NAME" not in caplog.text
+
+
+def test_audit_runs_endpoint_requires_api_key_when_configured(client, tmp_path, monkeypatch):
+    db = tmp_path / "audit.sqlite"
+    audit_store.record_run(_meta("auth-run"), db)
+    monkeypatch.setattr(config, "AUDIT_DB_PATH", db)
+    monkeypatch.setattr(config, "API_KEY", "test-secret-audit-key")
+
+    assert client.get("/api/audit/runs").status_code == 401
+    assert client.get("/api/audit/runs", headers={"X-API-Key": "wrong"}).status_code == 401
+    ok = client.get("/api/audit/runs", headers={"X-API-Key": "test-secret-audit-key"})
+    assert ok.status_code == 200
+    assert ok.json()["total"] == 1
+    assert "test-secret-audit-key" not in ok.text

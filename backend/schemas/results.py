@@ -9,9 +9,13 @@ class AnalysisResponse(BaseModel):
     risk_score: int = Field(ge=0, le=100)
     reasons: list[str]
     ocr: dict[str, Any]
+    barcode: dict[str, Any] | None = None
     validation: dict[str, Any]
     tampering: dict[str, Any]
     deepfake: dict[str, Any]
+    deepfake_document: dict[str, Any] | None = None
+    deepfake_selfie: dict[str, Any] | None = None
+    deepfake_source: str | None = None
     face_match: dict[str, Any] | None = None
     evidence_breakdown: dict[str, Any] | None = None
     summary_explanation: str | None = None

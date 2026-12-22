@@ -17,3 +17,9 @@ Existing keys such as `status`, `prediction`, `note` and `warning` are kept.
 | `INTERNAL_ERROR` | Any endpoint (HTTP 500) | Unexpected server error; details are only in the server log. |
 
 Clients should branch on `error_code`, not on the message text.
+
+## Authentication errors
+
+When `API_KEY` is configured, a protected `/api/*` route returns HTTP 401
+with the fixed message `Invalid or missing API key.` when the `X-API-Key`
+header is missing or wrong. The response never includes the configured key.
