@@ -172,3 +172,10 @@ Run `pytest -q -s tests/test_concurrency.py` to measure health latency with two 
 The analysis response includes a `barcode` block. OpenCV decodes QR codes; install the optional `zxing-cpp` package (`pip install zxing-cpp`) for PDF417 and Code 128. Wheels are available for common platforms; source builds require a C++ toolchain. Missing optional support is reported separately as unavailable, while QR remains usable. A blank image reports not_detected. The service tries at most eight grayscale/rotation/scale variants with a two-second cooperative deadline checked between native calls (not a hard timeout). Raw payloads are returned in the immediate authenticated analysis response but omitted from saved result JSON. Comparison supports standalone identifier payloads, not arbitrary structured document formats. A mismatch is a manual-review warning, not an authenticity determination. No code or a match does not establish authenticity.
 
 Run `python -m pytest tests/test_barcode_service.py` for synthetic QR tests.
+
+
+### Localized compression evidence
+
+The existing global ELA estimate and verdict remain unchanged. Local evidence uses mean grayscale absolute JPEG recompression error per 32×32 block (partial edge blocks use their actual pixel count). Blocks exceeding median + max(3, 4 × 1.4826 × MAD) are grouped using eight-neighbor connectivity. Up to five boxes are ranked by strength: the peak block mean minus the median, divided by 18 and clipped to [0, 1], with ties ordered by top then left coordinate. Strength is a heuristic, not a calibrated probability. Coordinates are zero-based image pixels, with width and height extending to an exclusive end. White numbered outlines mark the regions on the existing heatmap. A low global estimate can coexist with local anomalies.
+
+JPEG resaving, screenshots, resizing, scan noise and ordinary texture can create false positives; uniform or consistently recompressed edits can be missed. These cues are not proof of manipulation. The generated-image runtime test prints elapsed time for a 2000×2000 image; measured results must be recorded after execution.

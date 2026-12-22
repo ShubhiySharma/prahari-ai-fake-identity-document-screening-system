@@ -82,11 +82,13 @@ def explain_tampering(
     if status_clean == "TAMPERED":
         prob_text = f"estimated manipulation probability of {tamper_probability:.1%}" if tamper_probability is not None else "elevated manipulation score"
         reg_text = f" {suspicious_regions_count} anomalous compression/texture region(s) were highlighted." if suspicious_regions_count > 0 else ""
-        return f"Document exhibits visual inconsistencies with an {prob_text}.{reg_text} Potential localized tampering or digital artifact detected."
+        return f"Document exhibits visual inconsistencies with an {prob_text}.{reg_text} Compression cues may reflect ordinary digital artifacts and are not proof of manipulation."
 
     if status_clean == "REAL":
         prob_text = f"low manipulation probability ({tamper_probability:.1%})" if tamper_probability is not None else "low manipulation score"
-        return f"Document compression and texture patterns appear uniform with a {prob_text}. No localized tampering cues were flagged."
+        reg_text = (f"{suspicious_regions_count} localized compression-inconsistency region(s) were highlighted."
+                    if suspicious_regions_count else "No localized compression anomalies were flagged.")
+        return f"Document has a {prob_text}. {reg_text} Compression cues are not proof of manipulation."
 
     return "Tampering analysis model was unavailable or produced an inconclusive result. Manual document review recommended."
 
