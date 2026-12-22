@@ -76,6 +76,7 @@ jobs:
           # Whitelist core-only suites; AI and artifact-backed suites are excluded.
           python -m pytest -q \
             tests/test_api.py \
+            tests/test_api_contract.py \
             tests/test_auth.py \
             tests/test_barcode_service.py \
             tests/test_concurrency.py \
