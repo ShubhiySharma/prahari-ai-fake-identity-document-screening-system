@@ -362,6 +362,11 @@ document.addEventListener('DOMContentLoaded', () => {
       bannerIcon = '🚨';
       bannerTitle = 'Identity mismatch detected';
       bannerSub = 'The biometric comparison indicates a possible impersonation attempt.';
+    } else if (fm.status === 'LOW_QUALITY_FACE') {
+      bannerClass = 'neutral';
+      bannerIcon = '⚠️';
+      bannerTitle = 'Face quality too low';
+      bannerSub = fm.note || 'The detected face is too small or low confidence for reliable identity matching. Manual review is required.';
     } else if (fm.status === 'NO_FACE_DETECTED' || fm.status === 'MULTIPLE_FACES_DETECTED' || fm.status === 'FACE_VERIFICATION_ERROR') {
       bannerClass = 'neutral';
       bannerIcon = '⚠️';

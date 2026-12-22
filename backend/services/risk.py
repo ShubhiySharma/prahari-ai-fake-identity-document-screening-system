@@ -39,7 +39,7 @@ SCORE_HIGH_AT = 65
 SCORE_MEDIUM_AT = 30
 
 TAMPERING_STATES = frozenset({"REAL", "TAMPERED", "MODEL_UNAVAILABLE"})
-IDENTITY_STATES = frozenset({"MATCH", "MISMATCH", "NOT_CHECKED", "MODEL_UNAVAILABLE"})
+IDENTITY_STATES = frozenset({"MATCH", "MISMATCH", "NOT_CHECKED", "MODEL_UNAVAILABLE", "LOW_QUALITY_FACE"})
 DEEPFAKE_STATES = frozenset({"CLEAR", "SUSPICIOUS", "NOT_CHECKED", "MODEL_UNAVAILABLE"})
 RISK_LEVELS = frozenset({"LOW", "MEDIUM", "HIGH", "UNKNOWN"})
 
@@ -139,13 +139,22 @@ def normalize_identity(identity: Mapping[str, Any] | None) -> str:
     if not payload:
         return "NOT_CHECKED"
 
-    prediction = _clean_label(
-        payload.get("prediction") or payload.get("decision") or payload.get("status") or payload.get("identity")
-    )
+    candidates = [
+        _clean_label(payload.get(key))
+        for key in ("prediction", "decision", "status", "identity")
+        if payload.get(key)
+    ]
+    if not candidates:
+        return "MODEL_UNAVAILABLE"
+    if any(label in {"LOW_QUALITY_FACE", "LOW QUALITY FACE"} for label in candidates):
+        return "LOW_QUALITY_FACE"
+    prediction = candidates[0]
     if prediction in {"NOT_CHECKED", "NOT CHECKED", "SKIPPED"}:
         return "NOT_CHECKED"
     if _normalize_unavailable(prediction) or prediction in {"MODEL UNAVAILABLE", "NOT AVAILABLE"}:
         return "MODEL_UNAVAILABLE"
+    if prediction in {"LOW_QUALITY_FACE", "LOW QUALITY FACE"}:
+        return "LOW_QUALITY_FACE"
     if prediction in {"MATCH", "GENUINE"}:
         return "MATCH"
     if prediction in {"MISMATCH", "IMPERSONATION"}:
@@ -248,6 +257,19 @@ def _decision_from_signals(
             True,
         )
 
+    if identity == "LOW_QUALITY_FACE":
+        if tampering == "TAMPERED":
+            return (
+                "HIGH",
+                "tampered_identity_low_quality_face",
+                True,
+            )
+        return (
+            "UNKNOWN",
+            "identity_low_quality_face",
+            True,
+        )
+
     if tampering == "TAMPERED" and identity == "MISMATCH":
         return "HIGH", "tampered_and_mismatch", False
 
@@ -286,6 +308,15 @@ def _reasons_for(
         "identity_model_unavailable": (
             "Identity comparison could not be run. This is not treated as MATCH; "
             "manual review is required."
+        ),
+        "identity_low_quality_face": (
+            "A face was detected but did not meet the configured quality threshold. "
+            "Identity matching was not run; this is not treated as MATCH or MISMATCH "
+            "and requires manual review or a better image."
+        ),
+        "tampered_identity_low_quality_face": (
+            "The tampering classifier labelled the document TAMPERED, and face quality "
+            "was too low for identity matching. Manual review is required."
         ),
         "tampered_identity_model_unavailable": (
             "The tampering classifier labelled the document TAMPERED, and the "
@@ -431,7 +462,11 @@ def assess_risk(
     requires_manual_review = risk_level in {"HIGH", "UNKNOWN"} or unavailable_material
     if risk_level == "MEDIUM":
         requires_manual_review = True
-    if identity_status == "MODEL_UNAVAILABLE" or tamper_status == "MODEL_UNAVAILABLE" or deepfake_status == "MODEL_UNAVAILABLE":
+    if (
+        identity_status in {"MODEL_UNAVAILABLE", "LOW_QUALITY_FACE"}
+        or tamper_status == "MODEL_UNAVAILABLE"
+        or deepfake_status == "MODEL_UNAVAILABLE"
+    ):
         requires_manual_review = True
 
     reasons = _reasons_for(
@@ -459,8 +494,8 @@ def assess_risk(
             impersonation_probability=identity_payload.get("impersonation_probability"),
             cosine_similarity=_optional_float(identity_payload, "cosine_similarity"),
             threshold=float(identity_payload.get("classification_threshold") or 0.936),
-            reference_face_count=int(identity_payload.get("reference_face_count") or (1 if identity_status in {"MATCH", "MISMATCH"} else 0)),
-            presented_face_count=int(identity_payload.get("presented_face_count") or (1 if identity_status in {"MATCH", "MISMATCH"} else 0)),
+            reference_face_count=int(identity_payload.get("reference_face_count") or (1 if identity_status in {"MATCH", "MISMATCH", "LOW_QUALITY_FACE"} else 0)),
+            presented_face_count=int(identity_payload.get("presented_face_count") or (1 if identity_status in {"MATCH", "MISMATCH", "LOW_QUALITY_FACE"} else 0)),
         )
 
     tamper_expl = tamper_payload.get("explanation") or explain_tampering(

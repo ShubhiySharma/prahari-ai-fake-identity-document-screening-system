@@ -21,6 +21,7 @@ try:
 except ImportError:  # Optional AI dependency; see requirements-ai.txt
     FaceAnalysis = None
 
+from backend.core import config
 from backend.core.errors import ErrorCode, log_failure, public_message
 from backend.services.explanation_service import explain_identity
 
@@ -63,7 +64,27 @@ def get_v2_model_package() -> dict[str, Any]:
     return _model_package
 
 
+def _face_geometry(face: Any) -> dict[str, Any]:
+    """Return bbox, width, height and min-side size for a detected face."""
+    bbox_raw = getattr(face, "bbox", None)
+    if bbox_raw is None:
+        return {"bbox": None, "face_width": 0.0, "face_height": 0.0, "face_size_px": 0.0}
+    try:
+        x1, y1, x2, y2 = [float(value) for value in bbox_raw[:4]]
+    except (TypeError, ValueError, IndexError):
+        return {"bbox": None, "face_width": 0.0, "face_height": 0.0, "face_size_px": 0.0}
+    width = max(0.0, x2 - x1)
+    height = max(0.0, y2 - y1)
+    return {
+        "bbox": [round(x1, 2), round(y1, 2), round(x2, 2), round(y2, 2)],
+        "face_width": round(width, 2),
+        "face_height": round(height, 2),
+        "face_size_px": round(min(width, height), 2),
+    }
+
+
 def _extract_face(app: FaceAnalysis, image: np.ndarray) -> dict[str, Any]:
+    empty_geometry = {"bbox": None, "face_width": 0.0, "face_height": 0.0, "face_size_px": 0.0}
     if image is None or image.size == 0:
         return {
             "valid": False,
@@ -71,6 +92,7 @@ def _extract_face(app: FaceAnalysis, image: np.ndarray) -> dict[str, Any]:
             "det_score": 0.0,
             "embedding": None,
             "reason": "invalid or empty image",
+            **empty_geometry,
         }
 
     faces = app.get(image)
@@ -81,6 +103,7 @@ def _extract_face(app: FaceAnalysis, image: np.ndarray) -> dict[str, Any]:
             "det_score": 0.0,
             "embedding": None,
             "reason": "no face detected",
+            **empty_geometry,
         }
     if len(faces) > 1:
         return {
@@ -89,9 +112,11 @@ def _extract_face(app: FaceAnalysis, image: np.ndarray) -> dict[str, Any]:
             "det_score": 0.0,
             "embedding": None,
             "reason": f"multiple faces detected ({len(faces)})",
+            **empty_geometry,
         }
 
     face = faces[0]
+    geometry = _face_geometry(face)
     raw_emb = np.asarray(face.embedding, dtype=np.float32)
     norm = float(np.linalg.norm(raw_emb))
     if raw_emb.size != 512 or not np.isfinite(raw_emb).all() or norm == 0:
@@ -101,6 +126,7 @@ def _extract_face(app: FaceAnalysis, image: np.ndarray) -> dict[str, Any]:
             "det_score": float(getattr(face, "det_score", 0.0)),
             "embedding": None,
             "reason": "invalid 512-D embedding",
+            **geometry,
         }
 
     normed_emb = (raw_emb / norm).astype(np.float32)
@@ -111,6 +137,30 @@ def _extract_face(app: FaceAnalysis, image: np.ndarray) -> dict[str, Any]:
         "det_score": det_score,
         "embedding": normed_emb,
         "reason": "single valid face detected",
+        **geometry,
+    }
+
+
+def _face_quality_entry(
+    data: dict[str, Any],
+    min_detection_score: float,
+    min_face_size_px: float,
+) -> dict[str, Any]:
+    det_score = float(data.get("det_score") or 0.0)
+    size_px = float(data.get("face_size_px") or 0.0)
+    failures: list[str] = []
+    if det_score < min_detection_score:
+        failures.append("detection_score_below_minimum")
+    if size_px < min_face_size_px:
+        failures.append("face_size_below_minimum")
+    return {
+        "detection_score": round(det_score, 6),
+        "bbox": data.get("bbox"),
+        "width": data.get("face_width"),
+        "height": data.get("face_height"),
+        "size_px": round(size_px, 2),
+        "passed": not failures,
+        "failures": failures,
     }
 
 
@@ -213,6 +263,68 @@ def verify_identity(document_image: np.ndarray, selfie_image: np.ndarray) -> dic
             "risk_contribution": 0,
             "explanation": explanation,
             "note": "; ".join(reasons),
+        }
+
+    min_detection_score = float(config.IDENTITY_MIN_DETECTION_SCORE)
+    min_face_size_px = float(config.IDENTITY_MIN_FACE_SIZE_PX)
+    doc_quality = _face_quality_entry(doc_data, min_detection_score, min_face_size_px)
+    selfie_quality = _face_quality_entry(selfie_data, min_detection_score, min_face_size_px)
+    quality = {
+        "thresholds": {
+            "min_detection_score": min_detection_score,
+            "min_face_size_px": min_face_size_px,
+            "face_size_rule": "min(bbox_width, bbox_height)",
+        },
+        "document": doc_quality,
+        "selfie": selfie_quality,
+        "passed": doc_quality["passed"] and selfie_quality["passed"],
+    }
+
+    if not quality["passed"]:
+        issues: list[str] = []
+        if not doc_quality["passed"]:
+            issues.append(f"document face: {', '.join(doc_quality['failures'])}")
+        if not selfie_quality["passed"]:
+            issues.append(f"reference selfie face: {', '.join(selfie_quality['failures'])}")
+        explanation = explain_identity(
+            decision="LOW_QUALITY_FACE",
+            impersonation_probability=None,
+            cosine_similarity=None,
+            threshold=float(pkg["classification_threshold"]),
+            reference_face_count=1,
+            presented_face_count=1,
+            face_quality_issues=issues,
+        )
+        return {
+            "status": "LOW_QUALITY_FACE",
+            "decision": "UNKNOWN",
+            "prediction": "LOW QUALITY FACE",
+            "face_detected": True,
+            "impersonation_probability": None,
+            "match_probability": None,
+            "classification_threshold": float(pkg["classification_threshold"]),
+            "cosine_similarity": None,
+            "document_face_detected": True,
+            "document_face_count": 1,
+            "document_detection_score": round(doc_data["det_score"], 6),
+            "selfie_face_detected": True,
+            "selfie_face_count": 1,
+            "selfie_detection_score": round(selfie_data["det_score"], 6),
+            "reference_face_detected": True,
+            "reference_face_count": 1,
+            "reference_detection_score": round(doc_data["det_score"], 6),
+            "presented_face_detected": True,
+            "presented_face_count": 1,
+            "presented_detection_score": round(selfie_data["det_score"], 6),
+            "embedding_dimension": 512,
+            "model_version": pkg.get("model_version", "V2_FINAL_100_V2"),
+            "risk_contribution": 0,
+            "explanation": explanation,
+            "note": (
+                "Face quality is below the configured threshold for identity matching; "
+                "manual review or a better image is required. " + "; ".join(issues)
+            ),
+            "quality": quality,
         }
 
     # Valid single face in both images -> compute features and predict

@@ -123,6 +123,12 @@ For an actual training experiment:
 
 `scripts/train_tampering.py` and `scripts/train_deepfake.py` encode these guardrails and deliberately refuse to fake an experiment when no labelled data is present.
 
+## Identity face-quality gate
+
+Identity verification can reject low-quality face crops before feature construction and classification. Two optional environment settings control the gate: `IDENTITY_MIN_DETECTION_SCORE` (0 to 1, default `0.0`) and `IDENTITY_MIN_FACE_SIZE_PX` (non-negative, default `0`, measured as `min(bbox_width, bbox_height)`). Both default to disabled so existing behaviour and tests stay unchanged until calibrated defaults are approved. Invalid values fail at startup.
+
+When a valid face is detected but fails a configured threshold, the response returns `status: LOW_QUALITY_FACE`, `decision: UNKNOWN`, `prediction: LOW QUALITY FACE`, null probabilities, detection scores, a `quality` block with thresholds, per-side detection score, bounding box, width, height, min-side size and failure reasons, plus an explanation that manual review or a better image is required. Risk assessment maps this state to `UNKNOWN` with manual review required (or `HIGH` when the document is also `TAMPERED`); it is never treated as a match or mismatch.
+
 ## Security and privacy
 
 Uploads are streamed to disk in chunks and stopped as soon as the byte limit (default 10 MB, `MAX_UPLOAD_MB`) is exceeded, so an oversize body is never buffered in memory. File signatures must match the declared JPEG/PNG/WebP type, and decoded dimensions and pixel count are checked before processing (defaults: `MAX_IMAGE_PIXELS=25000000`, `MAX_IMAGE_DIMENSION=10000`). Failed uploads return HTTP 413 (size), 415 (type or signature mismatch) or 422 (unreadable, truncated or over the dimension/pixel limit) and leave no partial file in `uploads/`. Valid files keep UUID names, original status codes and response shapes, are never executed, and are served only through controlled routes. Do not log OCR content. `scripts/cleanup_uploads.py` removes artifacts older than 24 hours; schedule it locally or with your deployment scheduler. Use environment variables from `.env.example` for deployment configuration.

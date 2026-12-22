@@ -17,6 +17,7 @@ def explain_identity(
     threshold: float,
     reference_face_count: int,
     presented_face_count: int,
+    face_quality_issues: list[str] | None = None,
 ) -> str:
     """Produce a human-readable explanation for identity verification results."""
     decision_clean = str(decision or "").strip().upper()
@@ -46,6 +47,15 @@ def explain_identity(
         if presented_face_count > 1:
             multi.append(f"reference selfie ({presented_face_count} faces)")
         return f"Multiple faces were detected in the {', '.join(multi)}. Verification requires exactly one identifiable face."
+
+    if decision_clean in {"LOW_QUALITY_FACE", "LOW QUALITY FACE"}:
+        detail = f" Details: {'; '.join(face_quality_issues)}." if face_quality_issues else ""
+        return (
+            "A face was detected, but its quality is below the configured threshold "
+            "for reliable identity matching. Identity was not matched or classified "
+            "as a mismatch. Use a clearer, larger, front-facing image, or require "
+            f"manual review.{detail}"
+        )
 
     if decision_clean == "MATCH":
         cos_text = f" (cosine similarity: {cosine_similarity:.3f})" if cosine_similarity is not None else ""
@@ -148,6 +158,8 @@ def explain_overall_risk(
     flagged_reasons = []
     if identity in {"MISMATCH", "IMPERSONATION"}:
         flagged_reasons.append("Identity Impersonation")
+    if identity == "LOW_QUALITY_FACE":
+        flagged_reasons.append("Low-Quality Face")
     if tamper == "TAMPERED":
         flagged_reasons.append("Document Tampering")
 
