@@ -118,6 +118,12 @@ When a valid face is detected but fails a configured threshold, the response ret
 
 Uploads are image-decoded after MIME checking, size limited (default 10 MB), assigned UUID names, never executed, and served only through controlled routes. Do not log OCR content. `scripts/cleanup_uploads.py` removes artifacts older than 24 hours; schedule it locally or with your deployment scheduler. Use environment variables from `.env.example` for deployment configuration.
 
+### Optional API key protection
+
+Set `API_KEY` in the environment to require a caller credential on protected `/api/*` routes. When `API_KEY` is unset or blank, the local demo behaviour is unchanged. When it is set, send `X-API-Key: <key>` on requests to `/api/analyze`, `/api/ocr`, `/api/tampering`, `/api/deepfake`, `/api/face-match`, `/api/v2/verify-identity`, `/api/train/evaluate`, `/api/result/{id}`, `/api/files/{filename}` and `/api/upload/{filename}`. A missing or wrong key returns HTTP 401 with the message `Invalid or missing API key.`. Comparisons are constant-time, and the key is never logged, echoed in responses, or written to stored results. Operational routes `/`, `/static/*`, `/demo/*`, `/api/health`, `/docs`, `/redoc` and `/openapi.json` stay reachable without a key. Swagger UI shows the `X-API-Key` header control for protected routes.
+
+The dashboard sends the header when `window.PRAHARI_API_KEY` is set to a non-empty string before `frontend/js/app.js` loads. This is only a lightweight deployment gate: a key embedded in browser JavaScript is visible to every browser user. It is not user authentication or authorization. Production deployments need a server-side auth layer and must never commit a real key.
+
 ## Limitations and next steps
 
 MRZ check digits only prove the OCR text is internally consistent. OCR errors, especially confused characters such as 0/O and 1/I, cause false check failures, so a failed MRZ check is a screening warning for manual review, never an authenticity verdict. Documents without a readable MRZ report `detected: false` and keep the existing behaviour.
@@ -158,3 +164,17 @@ The MIT License covers the source code in this repository. It does not replace t
 - **Demo images** in `datasets/demo/` are synthetic specimens created by `scripts/generate_demo_dataset.py`. They contain no real person or real identity document.
 
 Do not assume that the MIT License grants rights that a third-party package or model does not grant.
+
+
+### Analysis concurrency
+
+Set `ANALYSIS_MAX_WORKERS=2` (default) to control the dedicated analysis thread pool per server process. Use a positive integer. Upload disk writes, decoding and analysis run off the event loop. A semaphore prevents more than this many submitted jobs; waiting HTTP requests can still retain upload buffers, so configure ingress request/concurrency limits as well. Cancellation does not release a worker slot until its thread finishes. Shared OCR, face and deepfake model calls are serialized conservatively pending thread-safety validation. Start with one Uvicorn process and one or two analysis workers; additional processes duplicate model memory and multiply capacity. OpenCV, ONNX and PyTorch may use their own native threads. Measure resource use before increasing concurrency.
+
+Run `pytest -q -s tests/test_concurrency.py` to measure health latency with two synthetic blocking analysis jobs. This is a scheduling regression test, not a real-model throughput benchmark.
+
+
+### Barcode screening
+
+The analysis response includes a `barcode` block. OpenCV decodes QR codes; install the optional `zxing-cpp` package (`pip install zxing-cpp`) for PDF417 and Code 128. Wheels are available for common platforms; source builds require a C++ toolchain. Missing optional support is reported separately as unavailable, while QR remains usable. A blank image reports not_detected. The service tries at most eight grayscale/rotation/scale variants with a two-second cooperative deadline checked between native calls (not a hard timeout). Raw payloads are returned in the immediate authenticated analysis response but omitted from saved result JSON. Comparison supports standalone identifier payloads, not arbitrary structured document formats. A mismatch is a manual-review warning, not an authenticity determination. No code or a match does not establish authenticity.
+
+Run `python -m pytest tests/test_barcode_service.py` for synthetic QR tests.

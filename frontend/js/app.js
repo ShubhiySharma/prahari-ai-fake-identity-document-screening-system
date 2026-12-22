@@ -18,6 +18,13 @@ document.addEventListener('DOMContentLoaded', () => {
   const REQUEST_TIMEOUT_MS = Number(window.PRAHARI_REQUEST_TIMEOUT_MS) > 0
     ? Number(window.PRAHARI_REQUEST_TIMEOUT_MS)
     : 120000;
+  // Optional deployment gate, set before app.js loads with
+  // window.PRAHARI_API_KEY = '...'. This is not real user authentication:
+  // anyone who can load the page can see this value.
+  const API_KEY = typeof window.PRAHARI_API_KEY === 'string' && window.PRAHARI_API_KEY.trim() !== ''
+    ? window.PRAHARI_API_KEY.trim()
+    : '';
+  const authHeaders = () => (API_KEY ? { 'X-API-Key': API_KEY } : {});
 
   const showFormMessage = (message) => {
     if (!formMessage) return;
@@ -47,6 +54,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const messageForStatus = (status, detail) => {
     const known = {
+      401: 'Authentication is required for this request. Provide a valid API key and try again.',
       413: 'That image is too large for the server (10 MB limit). Choose a smaller image and try again.',
       415: 'That file type is not supported. Upload a PNG, JPEG, or WebP image.',
       422: 'The server could not read that image. Check the file is a valid, uncorrupted image and try again.',
@@ -274,6 +282,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const response = await fetch('/api/analyze', {
         method: 'POST',
+        headers: authHeaders(),
         body: formData,
         signal: activeController.signal,
       });
