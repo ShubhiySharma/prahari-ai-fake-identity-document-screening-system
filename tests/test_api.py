@@ -5,6 +5,7 @@ import pytest
 
 from backend import main
 from backend.main import app
+from backend.core import config
 from backend.schemas.results import AnalysisResponse
 
 
@@ -17,7 +18,8 @@ def _generated_png():
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    monkeypatch.setattr(config, "API_KEY", None)
     with TestClient(app) as client:
         yield client
 

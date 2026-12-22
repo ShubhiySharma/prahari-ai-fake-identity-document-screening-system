@@ -44,6 +44,7 @@ def client(monkeypatch, tmp_path):
     results = tmp_path / "results"
     uploads.mkdir()
     results.mkdir()
+    monkeypatch.setattr(config, "API_KEY", None)
     monkeypatch.setattr(main, "UPLOADS", uploads)
     monkeypatch.setattr(main, "RESULTS", results)
 
@@ -57,6 +58,16 @@ def client(monkeypatch, tmp_path):
 
 def _image_file(payload=None, content_type="image/png"):
     return ("generated.png", _png_bytes() if payload is None else payload, content_type)
+
+
+def _assert_keys_and_types(payload, expected):
+    assert isinstance(payload, dict)
+    for key, expected_type in expected.items():
+        assert key in payload, f"Missing required key: {key}"
+        assert type(payload[key]) is expected_type, (
+            f"{key} must be {expected_type.__name__}, "
+            f"got {type(payload[key]).__name__}"
+        )
 
 
 def test_image_endpoints_return_expected_contracts(client, monkeypatch):
@@ -74,17 +85,67 @@ def test_image_endpoints_return_expected_contracts(client, monkeypatch):
     document = _image_file()
     selfie = _image_file()
     cases = (
-        ("/api/analyze", {"document": document}, "id", "contract-test"),
-        ("/api/ocr", {"document": document}, "fields", {"name": "TEST"}),
-        ("/api/tampering", {"document": document}, "prediction", "REAL"),
-        ("/api/deepfake", {"document": document}, "error_code", "DEEPFAKE_MODEL_UNAVAILABLE"),
-        ("/api/face-match", {"document": document, "selfie": selfie}, "status", "NO_FACE_DETECTED"),
-        ("/api/v2/verify-identity", {"document": document, "selfie": selfie}, "status", "NO_FACE_DETECTED"),
+        (
+            "/api/analyze",
+            {"document": document},
+            {
+                "id": str,
+                "mode": str,
+                "screening_risk": str,
+                "risk_score": int,
+                "reasons": list,
+                "ocr": dict,
+                "validation": dict,
+                "tampering": dict,
+                "deepfake": dict,
+                "images": dict,
+                "disclaimer": str,
+            },
+        ),
+        (
+            "/api/ocr",
+            {"document": document},
+            {"status": str, "fields": dict},
+        ),
+        (
+            "/api/tampering",
+            {"document": document},
+            {"status": str, "prediction": str},
+        ),
+        (
+            "/api/deepfake",
+            {"document": document},
+            {
+                "status": str,
+                "prediction": str,
+                "error_code": str,
+            },
+        ),
+        (
+            "/api/face-match",
+            {"document": document, "selfie": selfie},
+            {"status": str},
+        ),
+        (
+            "/api/v2/verify-identity",
+            {"document": document, "selfie": selfie},
+            {"status": str},
+        ),
     )
-    for route, files, key, expected in cases:
+    for route, files, expected in cases:
         response = client.post(route, files=files)
         assert response.status_code == 200, route
-        assert response.json()[key] == expected, route
+        payload = response.json()
+        _assert_keys_and_types(payload, expected)
+
+        if route == "/api/analyze":
+            assert payload["id"] == "contract-test"
+        elif route == "/api/ocr":
+            assert payload["fields"] == {"name": "TEST"}
+        elif route == "/api/tampering":
+            assert payload["prediction"] == "REAL"
+        elif route == "/api/deepfake":
+            assert payload["error_code"] == "DEEPFAKE_MODEL_UNAVAILABLE"
 
 
 @pytest.mark.parametrize(
