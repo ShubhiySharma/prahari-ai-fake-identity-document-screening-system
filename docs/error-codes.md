@@ -29,3 +29,9 @@ Upload routes accept JPEG, PNG and WebP only. Failures return a fixed message an
 | 415 | File bytes do not match the declared image signature | `File content does not match the declared image type.` |
 | 422 | Image width or height exceeds `MAX_IMAGE_DIMENSION` (default 10000), or pixel count exceeds `MAX_IMAGE_PIXELS` (default 25000000) | `Image dimensions or pixel count exceed the allowed limit.` |
 | 422 | Truncated, corrupted or otherwise unreadable image | `The uploaded file is not a readable image.` |
+
+## Authentication errors
+
+When `API_KEY` is configured, a protected `/api/*` route returns HTTP 401
+with the fixed message `Invalid or missing API key.` when the `X-API-Key`
+header is missing or wrong. The response never includes the configured key.

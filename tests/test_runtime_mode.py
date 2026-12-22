@@ -50,7 +50,8 @@ def test_engine_availability_reports_without_loading(monkeypatch):
     assert seen == ["easyocr", "insightface"]
 
 
-def _client(monkeypatch):
+@pytest.fixture
+def runtime_client(monkeypatch):
     # backend.main needs cv2 at import time; stub it when the optional
     # OpenCV install is absent so these mode tests still run anywhere.
     if "cv2" not in sys.modules:
@@ -64,12 +65,13 @@ def _client(monkeypatch):
     from fastapi.testclient import TestClient
     from backend import main
 
-    return TestClient(main.app), main
+    with TestClient(main.app) as client:
+        yield client, main
 
 
 @pytest.mark.parametrize("demo,expected", [(True, "DEMO"), (False, "AI MODEL")])
-def test_health_mode_follows_config(monkeypatch, demo, expected):
-    client, _ = _client(monkeypatch)
+def test_health_mode_follows_config(runtime_client, monkeypatch, demo, expected):
+    client, _ = runtime_client
     monkeypatch.setattr(config, "DEMO_MODE", demo)
     body = client.get("/api/health").json()
     assert body["mode"] == expected
@@ -78,8 +80,8 @@ def test_health_mode_follows_config(monkeypatch, demo, expected):
 
 
 @pytest.mark.parametrize("demo,expected", [(True, "DEMO"), (False, "AI MODEL")])
-def test_analyze_mode_follows_config(monkeypatch, demo, expected):
-    client, main = _client(monkeypatch)
+def test_analyze_mode_follows_config(runtime_client, monkeypatch, demo, expected):
+    client, main = runtime_client
     monkeypatch.setattr(config, "DEMO_MODE", demo)
     # Keep the pipeline out of it: this test is about the mode label.
     monkeypatch.setattr(main.cv2, "imread", lambda path: object())
