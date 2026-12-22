@@ -1,5 +1,7 @@
 # AI-Based Fake Identity & Document Screening System
 
+[![CI](https://github.com/ShubhiySharma/prahari-ai-fake-identity-document-screening-system/actions/workflows/ci.yml/badge.svg)](https://github.com/ShubhiySharma/prahari-ai-fake-identity-document-screening-system/actions/workflows/ci.yml)
+
 An explainable local MVP for screening **synthetic/demo** identity documents. It combines OCR, basic consistency checks, an Error Level Analysis-inspired compression signal, face detection, a configurable risk engine, and an officer-style dashboard.
 
 > **Prototype disclaimer:** This is not an official government verification system, has no access to UIDAI or any government database, and does not determine legal authenticity. Every output is a screening cue for trained human review. Never upload real identity documents to this demo.
@@ -56,6 +58,10 @@ This adds InsightFace (face detection/embeddings), ONNX Runtime, PyTorch, Transf
 Open [http://127.0.0.1:8000](http://127.0.0.1:8000), upload `datasets/demo/demo_real_01.png`, and select **Analyze document**. API documentation is available at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
 
 If Windows does not have a `py` launcher, use the Python executable installed from python.org. For OCR, install EasyOCR (`pip install easyocr`, or via the optional AI install above); the adapter in `backend/services/ocr_service.py` uses it. Without EasyOCR the API still runs and returns an explicit OCR `unavailable` status instead of a made-up result. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full setup and test commands.
+
+## Checks
+
+GitHub Actions runs Ruff's fatal-error checks, Python and frontend syntax checks, an app import check, and the offline tests on every push and pull request. The regular test job uses `requirements.txt` only and excludes tests needing ignored model/data artifacts or the optional AI stack; Hugging Face model downloads are disabled. The optional deepfake adapter tests can be run manually with **Actions → CI → Run workflow**; that job installs `requirements-ai.txt` and keeps Hugging Face offline.
 
 ## Docker
 
