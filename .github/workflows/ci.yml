@@ -1,9 +1,9 @@
 name: CI
 
 on:
+  push:
   pull_request:
-    branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,10 +13,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
-    name: verify
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Ruff
+        run: python -m pip install ruff==0.17.6
+
+      - name: Lint Python
+        run: ruff check backend tests scripts --select E9,F63,F7,F82
+
+      - name: Check Python syntax
+        run: python -m compileall -q backend scripts tests
+
+      - name: Set up Node for frontend syntax check
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check frontend JavaScript syntax
+        run: node --check frontend/js/app.js
+
+  test:
+    name: test
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
 
     steps:
       - name: Check out repository
@@ -29,38 +63,76 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
 
-      - name: Install CPU PyTorch for adapter tests
-        run: python -m pip install --upgrade pip torch torchvision --index-url https://download.pytorch.org/whl/cpu
-
-      - name: Install project dependencies
-        run: python -m pip install -r requirements.txt
-
-      - name: Install test and lint tools
-        run: python -m pip install httpx ruff==0.17.6
-
-      - name: Set up Node for frontend syntax check
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Lint Python for fatal errors
-        run: ruff check backend tests scripts --select E9,F63,F7,F82
-
-      - name: Check Python syntax
-        run: python -m compileall -q backend scripts tests
-
-      - name: Check frontend JavaScript syntax
-        run: node --check frontend/js/app.js
+      - name: Install project and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt httpx
 
       - name: Check FastAPI app imports and builds OpenAPI
         run: python -c "from backend.main import app; app.openapi()"
 
-      - name: Run tests that work on a clean checkout
-        # Excluded modules need git-ignored model/dataset artifacts or missing
-        # optional AI packages, tracked by issues #1 and #9. Remove exclusions
-        # when those issues are fixed and the tests skip cleanly.
+      - name: Run offline tests without model artifacts
         run: |
-          python -m pytest tests/ -q \
-            --ignore=tests/test_identity_v2_pipeline.py \
-            --ignore=tests/test_no_face_regression.py \
+          # Whitelist core-only suites; AI and artifact-backed suites are excluded.
+          python -m pytest -q \
+            tests/test_api.py \
+            tests/test_auth.py \
+            tests/test_barcode_service.py \
+            tests/test_concurrency.py \
+            tests/test_dashboard_request_handling.py \
+            tests/test_deepfake_model.py \
+            tests/test_error_responses.py \
+            tests/test_evaluation_harness.py \
+            tests/test_identity_quality.py \
+            tests/test_metrics.py \
+            tests/test_mrz_service.py \
+            tests/test_risk.py \
+            tests/test_runtime_mode.py \
             --deselect tests/test_api.py::test_full_demo_analysis
+
+  ai-tests:
+    name: optional AI tests
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-ai.txt
+
+      - name: Install CPU PyTorch
+        run: python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Install project and optional AI dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r requirements-ai.txt
+
+      - name: Run optional AI adapter tests without model downloads
+        run: python -m pytest -q tests/test_deepfake_adapter.py
+
+  verify:
+    name: verify
+    if: always()
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm required checks passed
+        env:
+          LINT_RESULT: ${{ needs.lint.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          test "$LINT_RESULT" = success
+          test "$TEST_RESULT" = success
