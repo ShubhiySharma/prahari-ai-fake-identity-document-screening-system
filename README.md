@@ -110,7 +110,7 @@ For an actual training experiment:
 
 ## Security and privacy
 
-Uploads are image-decoded after MIME checking, size limited (default 10 MB), assigned UUID names, never executed, and served only through controlled routes. Do not log OCR content. `scripts/cleanup_uploads.py` removes artifacts older than 24 hours; schedule it locally or with your deployment scheduler. Use environment variables from `.env.example` for deployment configuration.
+Uploads are streamed to disk in chunks and stopped as soon as the byte limit (default 10 MB, `MAX_UPLOAD_MB`) is exceeded, so an oversize body is never buffered in memory. File signatures must match the declared JPEG/PNG/WebP type, and decoded dimensions and pixel count are checked before processing (defaults: `MAX_IMAGE_PIXELS=25000000`, `MAX_IMAGE_DIMENSION=10000`). Failed uploads return HTTP 413 (size), 415 (type or signature mismatch) or 422 (unreadable, truncated or over the dimension/pixel limit) and leave no partial file in `uploads/`. Valid files keep UUID names, original status codes and response shapes, are never executed, and are served only through controlled routes. Do not log OCR content. `scripts/cleanup_uploads.py` removes artifacts older than 24 hours; schedule it locally or with your deployment scheduler. Use environment variables from `.env.example` for deployment configuration.
 
 ### Optional API key protection
 
