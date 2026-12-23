@@ -58,6 +58,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const analyzeBtn = document.querySelector('#analyze-btn');
   const cancelBtn = document.querySelector('#cancel-btn');
   const formMessage = document.querySelector('#form-message');
+  const srStatus = document.querySelector('#sr-status');
   const qualityMessage = document.querySelector('#quality-message');
   const qualityResults = document.querySelector('#quality-results');
   const modeGrid = document.querySelector('#mode-grid');
@@ -238,6 +239,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (uploadPanel) uploadPanel.hidden = false;
     if (loading) loading.hidden = true;
     setStepper(1, []);
+    docInput?.focus();
   };
 
   // -----------------------------------------------------------------------
@@ -497,6 +499,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!el) return;
     const kind = id === 'doc-drop' ? 'doc' : 'selfie';
     const input = kind === 'doc' ? docInput : selfieInput;
+    el.addEventListener('click', (event) => {
+      if (event.target === input || event.target.closest('input, button, a, label')) return;
+      input.click();
+    });
     el.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
@@ -843,6 +849,7 @@ document.addEventListener('DOMContentLoaded', () => {
     uploadPanel.hidden = true;
     if (setupFlow) setupFlow.hidden = false;
     loading.hidden = false;
+    if (srStatus) srStatus.textContent = 'Screening started. Analysis is in progress.';
     results.hidden = true;
     setStepPanel(0);
     setStepper(4, [1, 2, 3]);
@@ -903,7 +910,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <div class="error-header">
             <span class="error-badge" aria-hidden="true">!</span>
             <div>
-              <div class="error-title">Screening could not be completed</div>
+              <div class="error-title" id="screening-error-title" tabindex="-1">Screening could not be completed</div>
               <p>${esc(message)}</p>
             </div>
           </div>
@@ -913,6 +920,8 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
       `;
       results.hidden = false;
+      if (srStatus) srStatus.textContent = `Screening failed. ${message}`;
+      results.querySelector('#screening-error-title')?.focus();
       uploadPanel.hidden = false;
       setStepPanel(3);
       state.step = 3;
@@ -1564,8 +1573,8 @@ document.addEventListener('DOMContentLoaded', () => {
             </div>
           </div>
           <div class="report-actions">
-            <button type="button" class="primary-btn" id="download-json-btn">Download JSON report</button>
-            <button type="button" class="secondary-btn" id="download-pdf-btn">Download PDF report</button>
+            <button type="button" class="primary-btn" id="download-json-btn" aria-label="Download screening report as JSON">Download JSON report</button>
+            <button type="button" class="secondary-btn" id="download-pdf-btn" aria-label="Download screening report as PDF">Download PDF report</button>
             <div id="report-message" class="form-message" role="status" hidden></div>
             <p class="report-note">The backend must be reachable to generate reports. Cloudflare Pages serves only the static frontend; the FastAPI service needs its own deployment or proxy.</p>
             <button type="button" class="ghost-btn" id="new-screen-btn">Start a new screening</button>
@@ -1603,7 +1612,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <div class="result-header-top">
             <div>
               <p class="eyebrow">Screening outcome</p>
-              <h2 id="result-title">Investigator assessment</h2>
+              <h2 id="result-title" tabindex="-1">Investigator assessment</h2>
               <div class="result-id-line">
                 <span>Screening ID</span>
                 <code>${esc(data.id)}</code>
@@ -1628,7 +1637,7 @@ document.addEventListener('DOMContentLoaded', () => {
               <div class="banner-subtext">${esc(data.requires_manual_review === true ? 'Manual review is required.' : (data.requires_manual_review === false ? 'Automated checks did not flag manual review, but human review remains appropriate.' : 'Manual-review status was not reported.'))}</div>
             </div>
             <div class="banner-score-wrap">
-              <div class="score-value">${esc(riskScore)}<span>/100</span></div>
+              <div class="score-value" role="img" aria-label="${esc(riskScore)} out of 100 engineering screening score">${esc(riskScore)}<span aria-hidden="true">/100</span></div>
               <div class="score-caption">engineering screening score</div>
             </div>
           </div>
@@ -1657,8 +1666,10 @@ document.addEventListener('DOMContentLoaded', () => {
       </div>
     `;
     results.hidden = false;
+    if (srStatus) srStatus.textContent = `Screening complete. ${riskLevel} screening risk. ${meta.fromHistory ? "Saved result loaded." : "New result available."}`;
     initEvidenceTabs();
     initViewer(data);
+    results.querySelector('#result-title')?.focus();
 
     const resetAndGo = () => resetAll();
     document.querySelector('#new-screen-btn')?.addEventListener('click', resetAndGo);
