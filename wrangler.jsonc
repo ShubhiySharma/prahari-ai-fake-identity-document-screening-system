@@ -1,0 +1,9 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "prahari-ai-fake-identity-document-screening-system",
+  "compatibility_date": "2026-12-23",
+  "assets": {
+    "directory": "./frontend"
+  },
+  "previews": {}
+}
