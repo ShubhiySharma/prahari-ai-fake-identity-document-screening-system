@@ -1,14 +1,15 @@
-"""Dashboard request handling (issue #12).
+"""Dashboard request handling (issue #12) and helper wiring (issue #47).
 
-No JS test runner exists in this repo, so these pin the behaviours the
-issue asks for at the source level: timeout/abort wiring, pre-upload
-validation, per-status messages, no alert(), and submit locking. The
-syntax itself is checked with `node --check frontend/js/app.js`.
+Pure helper behavior is executed by `node --test frontend/tests/helpers.test.mjs`.
+These source checks pin the integration behaviors that live in app.js:
+timeout/abort wiring, pre-upload validation calls, no alert(), submit
+locking, and the script loading order.
 """
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_JS = (ROOT / "frontend/js/app.js").read_text(encoding="utf-8")
+HELPERS_JS = (ROOT / "frontend/js/helpers.js").read_text(encoding="utf-8")
 INDEX = (ROOT / "frontend/index.html").read_text(encoding="utf-8")
 CSS = (ROOT / "frontend/css/style.css").read_text(encoding="utf-8")
 
@@ -32,16 +33,17 @@ def test_cancel_control_exists_and_aborts():
 
 
 def test_files_validated_before_upload():
-    assert "MAX_UPLOAD_BYTES = 10 * 1024 * 1024" in APP_JS
-    assert "validateFile(docFile" in APP_JS
-    assert "validateFile(selfieFile" in APP_JS
+    assert "MAX_UPLOAD_BYTES = 10 * 1024 * 1024" in HELPERS_JS
+    assert "validateFile = (file, label)" in HELPERS_JS
     for mime in ("image/png", "image/jpeg", "image/webp"):
-        assert mime in APP_JS
+        assert mime in HELPERS_JS
+    assert "validateFile(docFile, 'Identity document')" in APP_JS
+    assert "validateFile(selfieFile, 'Reference face')" in APP_JS
 
 
 def test_each_status_code_has_its_own_message():
-    for status in (413, 415, 422, 500, 503):
-        assert f"{status}:" in APP_JS
+    for status in (401, 413, 415, 422, 500, 503):
+        assert f"{status}:" in HELPERS_JS
 
 
 def test_non_json_error_body_is_handled():
@@ -63,3 +65,10 @@ def test_inline_message_area_exists_with_styles():
     assert 'role="alert"' in INDEX
     assert ".form-message" in CSS
     assert ".primary-btn:disabled" in CSS
+
+
+def test_helpers_script_loads_before_app():
+    assert 'src="/js/helpers.js"' in INDEX
+    assert 'src="/js/app.js"' in INDEX
+    assert INDEX.index('src="/js/helpers.js"') < INDEX.index('src="/js/app.js"')
+    assert "window.PrahariHelpers" in APP_JS
