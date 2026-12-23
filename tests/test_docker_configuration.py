@@ -108,7 +108,7 @@ def test_dockerfile_has_stdlib_healthcheck_for_api_health():
 def test_dockerfile_preserves_port_command_and_default_dependencies():
     assert re.search(r"^\s*EXPOSE\s+8000\s*$", DOCKERFILE, re.MULTILINE)
     assert (
-        'CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]'
+        'CMD ["sh", "-c", "uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8000}"]'
         in DOCKERFILE
     )
     assert "pip install --no-cache-dir -r requirements.txt" in DOCKERFILE
