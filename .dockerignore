@@ -1,0 +1,42 @@
+# Secrets and local configuration
+.env
+.env.*
+.git
+.gitignore
+.github
+
+# Python environments and caches
+.venv
+venv
+__pycache__
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.coverage
+htmlcov
+
+# Local runtime data and model caches
+.hf-cache
+uploads
+results
+reports
+models
+
+# Large or private local datasets, and temporary test files
+datasets/identity
+datasets/identity_v2
+datasets/identity_v2_hf_raw_faces
+datasets/synthetic
+datasets/test_face.jpg
+datasets/test_insightface.py
+scratch
+logs
+*.log
+**/*.log
+validation_output.log
+
+# Editor and OS metadata
+.DS_Store
+Thumbs.db
