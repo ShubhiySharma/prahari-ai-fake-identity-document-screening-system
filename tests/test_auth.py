@@ -168,7 +168,8 @@ def test_dashboard_sends_header_and_handles_401():
     from pathlib import Path
 
     app_js = Path("frontend/js/app.js").read_text(encoding="utf-8")
+    helpers_js = Path("frontend/js/helpers.js").read_text(encoding="utf-8")
     assert "window.PRAHARI_API_KEY" in app_js
     assert "X-API-Key" in app_js
-    assert "401:" in app_js
+    assert "401:" in helpers_js
     assert "headers: authHeaders()" in app_js

@@ -9,10 +9,14 @@ document.addEventListener('DOMContentLoaded', () => {
   const cancelBtn = document.querySelector('#cancel-btn');
   const formMessage = document.querySelector('#form-message');
 
-  // Mirrors MAX_UPLOAD_BYTES in backend/core/config.py (10 MB default);
-  // the server still enforces it, this just fails fast before upload.
-  const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-  const ALLOWED_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+  const {
+    validateFile,
+    messageForStatus,
+    mimeForFile,
+    esc,
+    formatPercent,
+    defaultText
+  } = window.PrahariHelpers;
   // Model loads can be slow, so this is generous; override per deployment
   // with window.PRAHARI_REQUEST_TIMEOUT_MS before app.js loads.
   const REQUEST_TIMEOUT_MS = Number(window.PRAHARI_REQUEST_TIMEOUT_MS) > 0
@@ -38,56 +42,10 @@ document.addEventListener('DOMContentLoaded', () => {
     formMessage.hidden = true;
   };
 
-  const validateFile = (file, label) => {
-    if (!file) return null;
-    const type = file.type || '';
-    if (type && !ALLOWED_TYPES.includes(type)) {
-      return `${label} must be a PNG, JPEG, or WebP image.`;
-    }
-    if (file.size === 0) return `${label} is empty. Choose a readable image.`;
-    if (file.size > MAX_UPLOAD_BYTES) {
-      const mb = (file.size / 1024 / 1024).toFixed(1);
-      return `${label} is ${mb} MB — the limit is 10 MB. Choose a smaller image.`;
-    }
-    return null;
-  };
-
-  const messageForStatus = (status, detail) => {
-    const known = {
-      401: 'Authentication is required for this request. Provide a valid API key and try again.',
-      413: 'That image is too large for the server (10 MB limit). Choose a smaller image and try again.',
-      415: 'That file type is not supported. Upload a PNG, JPEG, or WebP image.',
-      422: 'The server could not read that image. Check the file is a valid, uncorrupted image and try again.',
-      500: 'The server hit an internal error while screening. Please try again in a moment.',
-      503: 'A screening engine is unavailable right now. Please try again in a moment.',
-    };
-    if (known[status]) return known[status];
-    if (detail) return detail;
-    return `The screening workflow could not complete (HTTP ${status}). Please try again.`;
-  };
-
   const docInput = document.querySelector('#document');
   const selfieInput = document.querySelector('#selfie');
   const docChosen = document.querySelector('#doc-chosen');
   const selfieChosen = document.querySelector('#selfie-chosen');
-
-  const esc = (value) => String(value ?? '—').replace(/[&<>"']/g, (char) => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;'
-  }[char]));
-
-  const formatPercent = (value, digits = 1) => {
-    if (value === null || value === undefined || Number.isNaN(Number(value))) return 'N/A';
-    return `${(Number(value) * 100).toFixed(digits)}%`;
-  };
-
-  const defaultText = (value, fallback = 'Not available') => {
-    if (value === null || value === undefined || value === '') return fallback;
-    return value;
-  };
 
   const scenarioDefinitions = [
     { id: 'genuine', label: 'Genuine', description: 'Standard genuine identity specimen', path: '/demo/v2_scenarios/01_card_genuine.png' },
@@ -124,17 +82,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const file = input.files[0];
     setChosenLabelFromFile(file, element);
-  };
-
-  const mimeForFile = (file) => {
-    const ext = (file.name || '').split('.').pop()?.toLowerCase();
-    const map = {
-      png: 'image/png',
-      jpg: 'image/jpeg',
-      jpeg: 'image/jpeg',
-      webp: 'image/webp'
-    };
-    return map[ext] || file.type || 'application/octet-stream';
   };
 
   const buildMultipartPayload = () => {

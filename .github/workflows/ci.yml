@@ -41,8 +41,11 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Check frontend JavaScript syntax
-        run: node --check frontend/js/app.js
+      - name: Check frontend JavaScript syntax and run helper tests
+        run: |
+          node --check frontend/js/helpers.js
+          node --check frontend/js/app.js
+          node --test frontend/tests/helpers.test.mjs
 
   test:
     name: test
