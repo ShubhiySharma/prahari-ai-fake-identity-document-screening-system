@@ -272,7 +272,7 @@ JPEG resaving, screenshots, resizing, scan noise and ordinary texture can create
    <script src="/js/app.js"></script>
    ```
 
-   Add the static site origin to the backend CORS policy. The current backend allows `*`; restrict that for production. If the backend uses `API_KEY`, set `window.PRAHARI_API_KEY` the same way, but remember that any key in browser JavaScript is public and is only a deployment gate, not user authentication.
+   Add the static site origin to the backend CORS policy. The backend default allows only `http://127.0.0.1:8000` and `http://localhost:8000`; set `CORS_ORIGINS` to the exact production origin. If the backend uses `API_KEY`, set `window.PRAHARI_API_KEY` the same way, but remember that any key in browser JavaScript is public and is only a deployment gate, not user authentication.
 
 A frontend-only Cloudflare deployment cannot provide screening history, report generation, or persistent uploads. No frontend code fakes these services when the backend is unreachable.
 
