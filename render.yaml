@@ -1,0 +1,27 @@
+# Render Blueprint for the separate FastAPI backend.
+# Create a Blueprint from this repository in Render, then set the secret values
+# marked "sync: false" in the Render dashboard.
+services:
+  - type: web
+    name: prahari-api
+    runtime: python
+    plan: free
+    buildCommand: python -m pip install -r requirements.txt
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.11"
+      - key: DEMO_MODE
+        value: "true"
+      - key: MAX_UPLOAD_MB
+        value: "10"
+      - key: API_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      # Optional durable storage: attach a Render persistent disk mounted at
+      # /var/data and uncomment DATA_DIR. A persistent disk requires a paid
+      # Render plan; the free plan uses an ephemeral filesystem.
+      # - key: DATA_DIR
+      #   value: /var/data

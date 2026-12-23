@@ -4,6 +4,8 @@ from pydantic import BaseModel, Field
 
 class AnalysisResponse(BaseModel):
     id: str
+    created_at: str | None = None
+    scan_mode: str | None = None
     mode: str
     screening_risk: str
     risk_score: int = Field(ge=0, le=100)

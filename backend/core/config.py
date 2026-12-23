@@ -1,11 +1,14 @@
 from pathlib import Path
+from urllib.parse import urlsplit
 import importlib.util
 import logging
 import os
 
 ROOT = Path(__file__).resolve().parents[2]
-UPLOADS = ROOT / "uploads"
-RESULTS = ROOT / "results"
+# Runtime data can be moved to a persistent volume in production.
+DATA_DIR = Path(os.getenv("DATA_DIR", str(ROOT)))
+UPLOADS = DATA_DIR / "uploads"
+RESULTS = DATA_DIR / "results"
 FRONTEND = ROOT / "frontend"
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "10")) * 1024 * 1024
 
@@ -75,6 +78,45 @@ if API_KEY is not None and len(API_KEY) < 16:
     )
 
 
+def parse_cors_origins(value: str | None) -> list[str]:
+    """Parse comma-separated CORS origins.
+
+    Local defaults are same-origin FastAPI hosts. Production deployments should
+    set CORS_ORIGINS to the exact browser origin(s), for example a Cloudflare
+    Pages URL. A wildcard is accepted only on its own for local experimentation.
+    """
+    if value is None or not value.strip():
+        return ["http://127.0.0.1:8000", "http://localhost:8000"]
+    origins = [item.strip().rstrip("/") for item in value.split(",") if item.strip()]
+    if not origins:
+        return ["http://127.0.0.1:8000", "http://localhost:8000"]
+    if "*" in origins and len(origins) > 1:
+        raise ValueError("CORS_ORIGINS cannot combine * with explicit origins")
+    cleaned: list[str] = []
+    for origin in origins:
+        if origin == "*":
+            cleaned.append(origin)
+            continue
+        parsed = urlsplit(origin)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.netloc
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "CORS_ORIGINS entries must be http(s) origins without paths or queries"
+            )
+        normalised = f"{parsed.scheme}://{parsed.netloc}"
+        if normalised not in cleaned:
+            cleaned.append(normalised)
+    return cleaned
+
+
+CORS_ORIGINS = parse_cors_origins(os.getenv("CORS_ORIGINS"))
+
+
 def parse_score_threshold(name: str, value: str | None, default: float) -> float:
     """Parse a score threshold in [0, 1], failing loudly on bad values."""
     if value is None or not value.strip():
@@ -132,8 +174,17 @@ def engine_availability() -> dict[str, bool]:
 DEEPFAKE_MODEL_ID = os.getenv("DEEPFAKE_MODEL_ID", "dima806/deepfake_vs_real_image_detection")
 HF_HOME = os.getenv("HF_HOME", str(ROOT / ".hf-cache"))
 # Non-sensitive screening metadata index. Created lazily by audit_store.
-AUDIT_DB_PATH = Path(os.getenv("AUDIT_DB_PATH", str(RESULTS / "audit.sqlite")))
-for directory in (UPLOADS, RESULTS):
+# Relative AUDIT_DB_PATH values stay inside DATA_DIR so a persistent volume
+# keeps uploads, results and history metadata together.
+_audit_db_env = os.getenv("AUDIT_DB_PATH")
+if _audit_db_env and _audit_db_env.strip():
+    _audit_db_path = Path(_audit_db_env.strip())
+    AUDIT_DB_PATH = (
+        _audit_db_path if _audit_db_path.is_absolute() else DATA_DIR / _audit_db_path
+    )
+else:
+    AUDIT_DB_PATH = RESULTS / "audit.sqlite"
+for directory in (UPLOADS, RESULTS, AUDIT_DB_PATH.parent):
     directory.mkdir(parents=True, exist_ok=True)
 
 ANALYSIS_MAX_WORKERS = int(os.getenv("ANALYSIS_MAX_WORKERS", "2"))

@@ -3,17 +3,20 @@ import json
 import logging
 import shutil
 import threading
+from datetime import datetime, timezone
+from typing import Literal
 from backend.core.executor import analysis_lifespan, run_analysis
 import uuid
 from pathlib import Path
 import cv2
-from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from PIL import Image, UnidentifiedImageError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.requests import Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from backend.core.config import (
+    CORS_ORIGINS,
     FRONTEND,
     MAX_IMAGE_DIMENSION,
     MAX_IMAGE_PIXELS,
@@ -30,7 +33,7 @@ from backend.core.auth import require_api_key
 logger = logging.getLogger(__name__)
 from backend.schemas.audit import AuditRunsResponse
 from backend.schemas.results import AnalysisResponse
-from backend.services import audit_store
+from backend.services import audit_store, reports
 from backend.services.preprocessing import preprocess
 from backend.services.ocr_service import extract_fields
 from backend.services.validation import validate
@@ -39,8 +42,18 @@ from backend.services.forensics import analyze_tampering
 from backend.services.risk import assess_risk, score
 
 app = FastAPI(lifespan=analysis_lifespan, title="AI-Based Fake Identity & Document Screening", version="0.1.0", description="Research/hackathon prototype. Results are screening cues, never an authenticity determination.")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "X-API-Key"],
+)
 app.mount("/static", StaticFiles(directory=str(FRONTEND)), name="static")
+# The dashboard uses root-relative /css and /js paths so the same files work on
+# Cloudflare Pages and when FastAPI serves the full application.
+app.mount("/css", StaticFiles(directory=str(FRONTEND / "css")), name="css")
+app.mount("/js", StaticFiles(directory=str(FRONTEND / "js")), name="js")
 app.mount("/demo", StaticFiles(directory=str(ROOT / "datasets" / "demo")), name="demo")
 
 ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
@@ -178,10 +191,20 @@ def files(filename: str):
     return FileResponse(path)
 
 @app.post("/api/analyze", response_model=AnalysisResponse, dependencies=[Depends(require_api_key)])
-async def analyze(document: UploadFile = File(...), selfie: UploadFile | None = File(None)):
+async def analyze(
+    document: UploadFile = File(...),
+    selfie: UploadFile | None = File(None),
+    scan_mode: Literal["quick", "full", "identity", "integrity"] = Form("full"),
+):
+    if scan_mode == "identity" and selfie is None:
+        raise HTTPException(422, "Identity Verification mode requires a reference face image.")
     original_path = await save_image(document)
-    selfie_path = await save_image(selfie) if selfie else None
-    return await run_analysis(app, analyze_sync, original_path, selfie_path)
+    selfie_path = (
+        await save_image(selfie)
+        if selfie and scan_mode in {"full", "identity"}
+        else None
+    )
+    return await run_analysis(app, analyze_sync, original_path, selfie_path, scan_mode)
 
 
 # Shared model instances have not been certified for concurrent inference.
@@ -193,16 +216,43 @@ def guarded(function, *args):
         return function(*args)
 
 
-def analyze_sync(original_path, selfie_path):
+def _skipped_barcode():
+    return {
+        "detected": False,
+        "symbology": None,
+        "raw_value": None,
+        "matches_ocr_id": None,
+        "status": "skipped",
+        "optional_decoder_available": None,
+        "note": "Barcode screening was not requested for this scan mode.",
+    }
+
+
+def _skipped_deepfake():
+    return {
+        "status": "NOT_CHECKED",
+        "prediction": "NOT CHECKED",
+        "manipulation_probability_estimate": None,
+        "face_count": 0,
+        "face_detected": False,
+        "note": "Face authenticity analysis was not requested for this scan mode.",
+    }
+
+
+def analyze_sync(original_path, selfie_path, scan_mode="full"):
     image_id = uuid.uuid4().hex
+    created_at = datetime.now(timezone.utc).isoformat()
     image = cv2.imread(str(original_path))
     processed = preprocess(image)
     processed_path = RESULTS / f"{image_id}_processed.jpg"
     cv2.imwrite(str(processed_path), processed)
     ocr = guarded(extract_fields, str(processed_path))
-    barcode = screen_barcode(image, ocr)
     validation = validate(ocr)
-    if barcode['matches_ocr_id'] is False:
+
+    # Modes only skip work they explicitly do not request. Full remains the
+    # backwards-compatible default and runs every available signal.
+    barcode = screen_barcode(image, ocr) if scan_mode in {"full", "integrity"} else _skipped_barcode()
+    if barcode.get("matches_ocr_id") is False:
         validation['checks'].append({'rule': 'Barcode matches OCR identifier', 'status': 'WARNING'})
         validation['reasons'].append('Barcode payload differs from the OCR identifier; review manually.')
         if validation['status'] == 'PASS':
@@ -210,17 +260,24 @@ def analyze_sync(original_path, selfie_path):
     tampering, overlay = analyze_tampering(processed)
     heatmap_path = RESULTS / f"{image_id}_heatmap.jpg"
     cv2.imwrite(str(heatmap_path), overlay)
-    from backend.services.deepfake_service import analyze_deepfake
-    deepfake = guarded(analyze_deepfake, processed)
+
+    want_deepfake = scan_mode in {"full", "identity"}
     face_match = None
-    if selfie_path:
-        selfie_img = cv2.imread(str(selfie_path))
+    if selfie_path and want_deepfake:
+        # When a selfie is present, face authenticity is assessed on the live
+        # selfie (the biometric check). Do not run the document deepfake pass
+        # first because its result would be overwritten.
+        from backend.services.deepfake_service import analyze_deepfake
         from backend.services.identity_v2_service import verify_identity
+        selfie_img = cv2.imread(str(selfie_path))
         face_match = guarded(verify_identity, image, selfie_img)
-        # Deepfake analyze the selfie if it exists (usually we care about selfie liveness)
-        # but let's check both or just selfie. Let's use selfie since it's the biometric check.
         deepfake = guarded(analyze_deepfake, selfie_img)
-        
+    elif want_deepfake:
+        from backend.services.deepfake_service import analyze_deepfake
+        deepfake = guarded(analyze_deepfake, processed)
+    else:
+        deepfake = _skipped_deepfake()
+
     risk_assessment = assess_risk(
         tampering=tampering,
         identity=face_match,
@@ -229,6 +286,8 @@ def analyze_sync(original_path, selfie_path):
     )
     result = AnalysisResponse(
         id=image_id,
+        created_at=created_at,
+        scan_mode=scan_mode,
         mode=runtime_mode(),
         screening_risk=risk_assessment["risk_level"],
         risk_score=risk_assessment["risk_score"],
@@ -259,12 +318,75 @@ def analyze_sync(original_path, selfie_path):
 
 
 @app.get("/api/audit/runs", response_model=AuditRunsResponse, dependencies=[Depends(require_api_key)])
-def audit_runs(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
+def audit_runs(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    q: str | None = Query(None, max_length=128),
+    risk_level: str | None = Query(None),
+    manual_review: bool | None = Query(None),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+):
     try:
-        return audit_store.list_runs(limit=limit, offset=offset)
+        return audit_store.list_runs(
+            limit=limit,
+            offset=offset,
+            query=q,
+            risk_level=risk_level,
+            requires_manual_review=manual_review,
+            date_from=date_from,
+            date_to=date_to,
+        )
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
     except Exception:
         logger.exception("Audit index could not be read")
         raise HTTPException(503, "Audit index is unavailable.") from None
+
+
+@app.get("/api/report/{result_id}", dependencies=[Depends(require_api_key)])
+def screening_report(
+    result_id: str,
+    format: Literal["json", "pdf"] = Query("json"),
+):
+    safe_id = Path(result_id).name
+    path = RESULTS / f"{safe_id}.json"
+    if not path.is_file():
+        raise HTTPException(404, "Analysis result not found.")
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        logger.exception("Stored result could not be read for report %s", safe_id)
+        raise HTTPException(503, "Stored result could not be read.") from None
+
+    fallback_created_at = datetime.fromtimestamp(
+        path.stat().st_mtime, tz=timezone.utc
+    ).isoformat()
+    image_files = reports.resolve_image_files(
+        result.get("images"), results_dir=RESULTS, uploads_dir=UPLOADS
+    )
+    available = {kind: kind in image_files for kind in ("original", "processed", "heatmap")}
+    report = reports.build_report(
+        result,
+        created_at=result.get("created_at") or fallback_created_at,
+        available_images=available,
+    )
+    download_name = f"prahari_report_{safe_id[:8]}"
+    if format == "json":
+        return JSONResponse(
+            report,
+            headers={"Content-Disposition": f'attachment; filename="{download_name}.json"'},
+        )
+    try:
+        pdf = reports.render_pdf(report, image_files)
+    except Exception:
+        logger.exception("PDF report could not be generated for %s", safe_id)
+        raise HTTPException(503, "PDF report could not be generated.") from None
+    return Response(
+        pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{download_name}.pdf"'},
+    )
 
 @app.get("/api/upload/{filename}", include_in_schema=False, dependencies=[Depends(require_api_key)])
 def upload_file(filename: str):

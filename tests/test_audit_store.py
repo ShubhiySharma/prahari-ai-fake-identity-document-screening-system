@@ -227,3 +227,69 @@ def test_audit_runs_endpoint_requires_api_key_when_configured(client, tmp_path, 
     assert ok.status_code == 200
     assert ok.json()["total"] == 1
     assert "test-secret-audit-key" not in ok.text
+
+
+def test_list_runs_filters_by_risk_review_dates_and_id(tmp_path):
+    db = tmp_path / "audit.sqlite"
+    audit_store.record_run(
+        _meta("run-clean", created_at="2026-12-19T08:00:00+00:00", risk_level="LOW",
+              requires_manual_review=False),
+        db,
+    )
+    audit_store.record_run(
+        _meta("run-review", created_at="2026-12-20T09:00:00+00:00", risk_level="HIGH",
+              requires_manual_review=True),
+        db,
+    )
+    audit_store.record_run(
+        _meta("run-medium", created_at="2026-12-21T10:00:00+00:00", risk_level="MEDIUM",
+              requires_manual_review=True),
+        db,
+    )
+
+    assert [item["result_id"] for item in audit_store.list_runs(
+        risk_level="high", db_path=db)["items"]] == ["run-review"]
+    assert [item["result_id"] for item in audit_store.list_runs(
+        requires_manual_review=True, db_path=db)["items"]] == ["run-medium", "run-review"]
+    assert [item["result_id"] for item in audit_store.list_runs(
+        risk_level="LOW", requires_manual_review=False, db_path=db)["items"]] == ["run-clean"]
+    assert [item["result_id"] for item in audit_store.list_runs(
+        date_from="2026-12-20", date_to="2026-12-20", db_path=db)["items"]] == ["run-review"]
+    assert [item["result_id"] for item in audit_store.list_runs(
+        query="MEDIUM", db_path=db)["items"]] == ["run-medium"]
+    # Search matches the result id only, not sensitive fields.
+    assert audit_store.list_runs(query="SECRET", db_path=db)["total"] == 0
+
+
+def test_list_runs_rejects_invalid_filters(tmp_path):
+    db = tmp_path / "audit.sqlite"
+    audit_store.init_db(db)
+    with pytest.raises(ValueError):
+        audit_store.list_runs(risk_level="critical", db_path=db)
+    with pytest.raises(ValueError):
+        audit_store.list_runs(date_from="not-a-date", db_path=db)
+    with pytest.raises(ValueError):
+        audit_store.list_runs(date_from="2026-12-22", date_to="2026-12-20", db_path=db)
+    with pytest.raises(ValueError):
+        audit_store.list_runs(requires_manual_review="yes", db_path=db)
+
+
+def test_audit_runs_endpoint_applies_filters(tmp_path, monkeypatch):
+    db = tmp_path / "audit.sqlite"
+    audit_store.record_run(_meta("chain-low", risk_level="LOW",
+                                  requires_manual_review=False), db)
+    audit_store.record_run(_meta("chain-high", risk_level="HIGH",
+                                  requires_manual_review=True), db)
+    monkeypatch.setattr(config, "AUDIT_DB_PATH", db)
+    monkeypatch.setattr(config, "API_KEY", None)
+    with TestClient(app) as client:
+        response = client.get(
+            "/api/audit/runs",
+            params={"q": "chain-high", "risk_level": "HIGH", "manual_review": "true"},
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["total"] == 1
+        assert body["items"][0]["result_id"] == "chain-high"
+        assert client.get("/api/audit/runs?risk_level=critical").status_code == 422
+        assert client.get("/api/audit/runs?date_from=bad").status_code == 422

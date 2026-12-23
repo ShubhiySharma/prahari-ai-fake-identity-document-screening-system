@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -196,28 +196,110 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     return result
 
 
+RISK_LEVEL_FILTERS = frozenset({"LOW", "MEDIUM", "HIGH", "UNKNOWN"})
+
+
+def _filter_timestamp(value: datetime | str, *, end_of_day: bool = False) -> str:
+    """Normalise a history filter boundary to an ISO UTC timestamp."""
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        text = str(value).strip()
+        if not text:
+            raise ValueError("date filter must not be blank")
+        if len(text) == 10:
+            try:
+                day = date.fromisoformat(text)
+            except ValueError:
+                raise ValueError("date filter must use YYYY-MM-DD or ISO 8601") from None
+            parsed = datetime.combine(
+                day,
+                time.max if end_of_day else time.min,
+                tzinfo=timezone.utc,
+            )
+        else:
+            try:
+                parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except ValueError:
+                raise ValueError("date filter must use YYYY-MM-DD or ISO 8601") from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def list_runs(
     limit: int = DEFAULT_LIMIT,
     offset: int = 0,
     db_path: str | Path | None = None,
+    *,
+    query: str | None = None,
+    risk_level: str | None = None,
+    requires_manual_review: bool | None = None,
+    date_from: datetime | str | None = None,
+    date_to: datetime | str | None = None,
 ) -> dict[str, Any]:
-    """Return newest-first metadata with total count."""
+    """Return newest-first metadata with total count and optional filters.
+
+    Filters use only whitelisted metadata columns. Search matches the
+    screening result id only, never OCR or image data.
+    """
     if isinstance(limit, bool) or not isinstance(limit, int) or not MIN_LIMIT <= limit <= MAX_LIMIT:
         raise ValueError(f"limit must be an integer between {MIN_LIMIT} and {MAX_LIMIT}")
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
         raise ValueError("offset must be a non-negative integer")
 
+    clauses: list[str] = []
+    params: list[Any] = []
+    if query is not None:
+        cleaned_query = str(query).strip()
+        if len(cleaned_query) > 128:
+            raise ValueError("search query must be at most 128 characters")
+        if cleaned_query:
+            clauses.append("result_id LIKE ? ESCAPE '\\'")
+            params.append(f"%{_escape_like(cleaned_query)}%")
+    if risk_level is not None:
+        level = str(risk_level).strip().upper()
+        if level not in RISK_LEVEL_FILTERS:
+            raise ValueError("risk_level must be LOW, MEDIUM, HIGH or UNKNOWN")
+        clauses.append("risk_level = ?")
+        params.append(level)
+    if requires_manual_review is not None:
+        if not isinstance(requires_manual_review, bool):
+            raise ValueError("requires_manual_review must be a boolean")
+        clauses.append("requires_manual_review = ?")
+        params.append(int(requires_manual_review))
+    start = _filter_timestamp(date_from, end_of_day=False) if date_from is not None else None
+    end = _filter_timestamp(date_to, end_of_day=True) if date_to is not None else None
+    if start and end and start > end:
+        raise ValueError("date_from must not be after date_to")
+    if start:
+        clauses.append("created_at >= ?")
+        params.append(start)
+    if end:
+        clauses.append("created_at <= ?")
+        params.append(end)
+
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     with closing(_connect(db_path)) as connection:
         _ensure_schema(connection)
-        total = int(connection.execute("SELECT COUNT(*) FROM screening_runs").fetchone()[0])
+        total = int(
+            connection.execute(
+                f"SELECT COUNT(*) FROM screening_runs{where}", params
+            ).fetchone()[0]
+        )
         rows = connection.execute(
             f"""
             SELECT {', '.join(PUBLIC_FIELDS)}
             FROM screening_runs
+            {where}
             ORDER BY created_at DESC, id DESC
             LIMIT ? OFFSET ?
             """,
-            (limit, offset),
+            (*params, limit, offset),
         ).fetchall()
     return {
         "items": [_row_to_dict(row) for row in rows],

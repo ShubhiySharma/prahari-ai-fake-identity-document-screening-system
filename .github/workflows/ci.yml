@@ -41,11 +41,14 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Check frontend JavaScript syntax and run helper tests
+      - name: Check frontend JavaScript syntax and run frontend tests
         run: |
+          node --check frontend/js/config.js
           node --check frontend/js/helpers.js
           node --check frontend/js/app.js
-          node --test frontend/tests/helpers.test.mjs
+          node --check scripts/build_frontend_config.mjs
+          node --check "functions/api/[[path]].js"
+          node --test frontend/tests/helpers.test.mjs frontend/tests/workbench.test.mjs frontend/tests/pages-proxy.test.mjs
 
   test:
     name: test
@@ -84,16 +87,21 @@ jobs:
             tests/test_barcode_service.py \
             tests/test_concurrency.py \
             tests/test_dashboard_request_handling.py \
+            tests/test_dashboard_workbench.py \
+            tests/test_deployment_configuration.py \
             tests/test_docker_configuration.py \
             tests/test_deepfake_model.py \
             tests/test_error_responses.py \
             tests/test_evaluation_harness.py \
             tests/test_evaluation_scorers.py \
+            tests/test_explanation.py \
             tests/test_identity_quality.py \
             tests/test_metrics.py \
             tests/test_mrz_service.py \
+            tests/test_reports.py \
             tests/test_risk.py \
             tests/test_runtime_mode.py \
+            tests/test_scan_modes.py \
             tests/test_audit_store.py \
             --deselect tests/test_api.py::test_full_demo_analysis
 

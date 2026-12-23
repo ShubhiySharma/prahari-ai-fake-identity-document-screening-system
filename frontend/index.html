@@ -3,151 +3,276 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sentinel | AI-Based Fake Identity & Document Screening</title>
-  <meta name="description" content="AI-based fake identity and document screening dashboard with identity verification, tampering analysis, and explainable risk scoring.">
+  <title>Prahari | Identity Document Forensics Workbench</title>
+  <meta name="description" content="Prahari guided identity document screening: image quality checks, OCR and MRZ review, barcode consistency, localized tampering evidence, face comparison, and downloadable investigator reports.">
   <link rel="stylesheet" href="/css/style.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to main content</a>
   <div class="page-shell">
     <header class="topbar">
       <div class="brand-wrap">
-        <div class="brand-mark">AI</div>
-        <div>
-          <div class="brand-title">AI-Based Fake Identity &amp; Document Screening System</div>
-          <div class="brand-subtitle">Intelligent Identity Verification • Document Forensics • Explainable Risk Assessment</div>
+        <div class="brand-mark" aria-hidden="true">P</div>
+        <div class="brand-copy">
+          <div class="brand-title">PRAHARI</div>
+          <div class="brand-subtitle">Identity document forensics workbench</div>
         </div>
       </div>
 
+      <nav class="primary-nav" aria-label="Primary views">
+        <button type="button" class="nav-tab active" id="nav-screening" data-view="screening" aria-current="page">Screening</button>
+        <button type="button" class="nav-tab" id="nav-history" data-view="history">History</button>
+      </nav>
+
       <div class="header-meta">
-        <span class="status-pill"><span class="status-dot"></span> System Ready</span>
-        <span class="status-pill muted">AI Engine Active</span>
+        <span class="status-pill" id="health-pill" role="status" aria-live="polite">
+          <span class="status-dot" id="health-dot" aria-hidden="true"></span>
+          <span id="health-text">Checking backend…</span>
+        </span>
       </div>
     </header>
 
-    <main class="app-shell">
-      <section class="hero panel">
-        <div class="hero-copy">
-          <p class="eyebrow">AI SECURITY DASHBOARD</p>
-          <h1>Verify identity. Detect document manipulation. Explain risk.</h1>
-          <p class="hero-text">Multi-signal screening for identity verification, tampering detection, OCR consistency review, and investigator-facing explainability.</p>
+    <main class="app-shell" id="main">
+      <section id="screening-view" aria-labelledby="screening-title">
+        <section class="hero panel">
+          <div class="hero-copy">
+            <p class="eyebrow">Guided screening workflow</p>
+            <h1 id="screening-title">Inspect the document. Test the signals. Record the limits.</h1>
+            <p class="hero-text">Upload a synthetic or authorised specimen, check image quality, choose a screening mode, explore actual backend evidence, and prepare an investigator report.</p>
+            <div class="hero-tags">
+              <span class="tag">DEMO heuristics are labelled as heuristics</span>
+              <span class="tag">Human review required</span>
+              <span class="tag">Not government verification</span>
+            </div>
+          </div>
+          <div class="hero-aside">
+            <div class="hero-aside-title">Evidence-first workflow</div>
+            <ol class="hero-list">
+              <li>Every signal is shown with its status and limits.</li>
+              <li>Missing models are shown as unavailable, never as a pass.</li>
+              <li>History stores screening metadata only, not OCR or images.</li>
+            </ol>
+          </div>
+        </section>
+
+        <section class="panel demo-panel" id="demo-panel" aria-labelledby="demo-title">
+          <div class="section-head">
+            <div>
+              <p class="eyebrow">Demo mode</p>
+              <h2 id="demo-title">Synthetic specimen scenarios</h2>
+            </div>
+            <span class="demo-tag">Repository specimens</span>
+          </div>
+          <p class="section-note">These are fictional, visibly marked specimens from the repository. Loading one selects the document for the guided workflow; it does not run analysis yet.</p>
+          <div class="scenario-grid" id="scenario-grid"></div>
+        </section>
+
+        <div class="stepper-wrap panel">
+          <ol class="stepper" id="stepper" aria-label="Screening workflow steps">
+            <li><button type="button" class="stepper-item is-active" data-step="1" aria-current="step"><span class="stepper-index">01</span><span>Upload</span></button></li>
+            <li><button type="button" class="stepper-item" data-step="2"><span class="stepper-index">02</span><span>Quality check</span></button></li>
+            <li><button type="button" class="stepper-item" data-step="3"><span class="stepper-index">03</span><span>Configure</span></button></li>
+            <li><button type="button" class="stepper-item" data-step="4"><span class="stepper-index">04</span><span>Run screening</span></button></li>
+            <li><button type="button" class="stepper-item" data-step="5"><span class="stepper-index">05</span><span>Explore findings</span></button></li>
+            <li><button type="button" class="stepper-item" data-step="6"><span class="stepper-index">06</span><span>Report</span></button></li>
+          </ol>
         </div>
 
-        <div class="hero-metrics" aria-label="Model summary">
-          <div class="metric-card">
-            <span>Model</span>
-            <strong>Buffalo_L V2</strong>
-          </div>
-          <div class="metric-card">
-            <span>Embedding</span>
-            <strong>512-D</strong>
-          </div>
-          <div class="metric-card">
-            <span>Risk Engine</span>
-            <strong>Explainable</strong>
-          </div>
-        </div>
-      </section>
-
-      <section class="panel demo-panel" id="demo-panel">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">DEMO MODE</p>
-            <h2>Scenario selector</h2>
-          </div>
-          <span class="demo-tag">Real repository specimens</span>
-        </div>
-
-        <div class="scenario-grid" id="scenario-grid"></div>
-      </section>
-
-      <section class="panel form-panel" id="upload-panel">
-        <div class="notice">
-          <span class="notice-icon">ℹ️</span>
-          <div>
-            <strong>Investigator guidance:</strong> Upload an identity document for OCR and tampering review. Add a self-portrait or reference image when a biometric 1:1 identity comparison is required.
-          </div>
-        </div>
-
-        <form id="form" novalidate>
-          <div class="upload-grid">
-            <div class="upload-card">
-              <div class="card-header">
-                <span class="step-badge">1</span>
-                <h3>Identity document <span class="required">*</span></h3>
-              </div>
-
-              <div class="drop-zone" id="doc-drop" tabindex="0" aria-label="Upload identity document">
-                <input id="document" name="document" type="file" accept="image/png,image/jpeg,image/webp" required>
-                <div class="drop-content">
-                  <span class="upload-icon">📄</span>
-                  <strong id="doc-label">Upload identity document</strong>
-                  <small>PNG, JPG, or WebP · up to 10 MB</small>
-                  <div class="file-chosen" id="doc-chosen" hidden></div>
-                </div>
+        <div id="setup-flow">
+          <section class="panel form-panel" id="upload-panel" aria-labelledby="setup-title">
+            <div class="notice">
+              <span class="notice-icon" aria-hidden="true">i</span>
+              <div>
+                <strong id="setup-title">Prepare the evidence images.</strong>
+                Use only synthetic or authorised documents. Upload an identity document image. Add a live selfie or reference face only when a biometric 1:1 comparison is needed.
               </div>
             </div>
 
-            <div class="upload-card">
-              <div class="card-header">
-                <span class="step-badge">2</span>
-                <h3>Reference face <span class="optional">(optional)</span></h3>
-              </div>
+            <form id="form" novalidate>
+              <div class="wizard-step" data-step-panel="1" id="step-upload">
+                <div class="upload-grid">
+                  <div class="upload-card">
+                    <div class="card-header">
+                      <span class="step-badge">1</span>
+                      <h3>Identity document <span class="required">*</span></h3>
+                    </div>
 
-              <div class="drop-zone" id="selfie-drop" tabindex="0" aria-label="Upload reference face">
-                <input id="selfie" name="selfie" type="file" accept="image/png,image/jpeg,image/webp">
-                <div class="drop-content">
-                  <span class="upload-icon">👤</span>
-                  <strong id="selfie-label">Upload live selfie or reference face</strong>
-                  <small>Required for 1:1 biometric identity verification</small>
-                  <div class="file-chosen" id="selfie-chosen" hidden></div>
+                    <div class="drop-zone" id="doc-drop" tabindex="0" role="button" aria-label="Upload identity document. Click or press Enter to choose a file.">
+                      <input id="document" name="document" type="file" accept="image/png,image/jpeg,image/webp" required>
+                      <div class="drop-content">
+                        <span class="upload-icon" aria-hidden="true">▣</span>
+                        <strong id="doc-label">Upload identity document</strong>
+                        <small>PNG, JPG, or WebP · up to 10 MB · maximum 10,000 px side</small>
+                        <div class="file-chosen" id="doc-chosen" hidden></div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="upload-card">
+                    <div class="card-header">
+                      <span class="step-badge">2</span>
+                      <h3>Reference face <span class="optional">(optional)</span></h3>
+                    </div>
+
+                    <div class="drop-zone" id="selfie-drop" tabindex="0" role="button" aria-label="Upload reference face. Click or press Enter to choose a file.">
+                      <input id="selfie" name="selfie" type="file" accept="image/png,image/jpeg,image/webp">
+                      <div class="drop-content">
+                        <span class="upload-icon" aria-hidden="true">◉</span>
+                        <strong id="selfie-label">Upload live selfie or reference face</strong>
+                        <small>Required for Identity Verification mode</small>
+                        <div class="file-chosen" id="selfie-chosen" hidden></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="wizard-actions">
+                  <p class="helper-text" id="upload-hint">No image processed yet. Continue to run a local image quality check in your browser.</p>
+                  <button type="button" class="primary-btn" id="upload-continue-btn">
+                    <span>Check image quality</span>
+                    <span class="btn-arrow" aria-hidden="true">→</span>
+                  </button>
                 </div>
               </div>
+
+              <div class="wizard-step" data-step-panel="2" id="step-quality" hidden>
+                <div class="section-head compact">
+                  <div>
+                    <p class="eyebrow">Step 2 · Image quality</p>
+                    <h2>Technical pre-check</h2>
+                  </div>
+                  <button type="button" class="ghost-btn" id="rerun-quality-btn">Re-run check</button>
+                </div>
+                <p class="section-note">These measurements run in your browser on the actual image pixels. They cover resolution, blur, brightness, contrast, orientation shape, and an estimated readability score. They do not run OCR.</p>
+                <div id="quality-message" class="form-message" role="status" hidden></div>
+                <div id="quality-results" class="quality-results" aria-live="polite"></div>
+                <div class="wizard-actions">
+                  <button type="button" class="ghost-btn" id="quality-back-btn">Back to upload</button>
+                  <button type="button" class="primary-btn" id="quality-continue-btn">
+                    <span>Continue to configuration</span>
+                    <span class="btn-arrow" aria-hidden="true">→</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="wizard-step" data-step-panel="3" id="step-configure" hidden>
+                <div class="section-head compact">
+                  <div>
+                    <p class="eyebrow">Step 3 · Analysis configuration</p>
+                    <h2>Choose a screening mode</h2>
+                  </div>
+                  <span class="mode-tag" id="selected-mode-tag">Full Forensic Scan</span>
+                </div>
+                <p class="section-note">Each mode requests a specific set of backend services. Skips are reported in the evidence explorer as unavailable or not checked, never as passes.</p>
+                <div class="mode-grid" id="mode-grid" role="radiogroup" aria-label="Screening mode"></div>
+                <div class="mode-summary" id="mode-summary" aria-live="polite"></div>
+                <div id="form-message" class="form-message" role="alert" hidden></div>
+                <div class="wizard-actions">
+                  <button type="button" class="ghost-btn" id="config-back-btn">Back to quality check</button>
+                  <button id="analyze-btn" type="submit" class="primary-btn">
+                    <span>Start screening</span>
+                    <span class="btn-arrow" aria-hidden="true">→</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </section>
+
+          <section id="loading" class="panel loading-panel" hidden aria-live="polite">
+            <div class="loading-container">
+              <div class="spinner" aria-hidden="true"></div>
+              <h3>Forensic screening in progress</h3>
+              <p class="loading-subtext" id="loading-mode-text">Sending the request to the backend.</p>
+              <p class="loading-subtext" id="loading-timer">Elapsed: 0s</p>
+              <div class="progress-block">
+                <div class="progress-label">Checks requested for this run</div>
+                <ul class="progress-steps" id="loading-checks"></ul>
+              </div>
+              <p class="loading-note" id="loading-note">The server performs the analysis. This list shows what was requested, not a live server-side completion status.</p>
+              <button id="cancel-btn" type="button" class="ghost-btn cancel-btn">Cancel request</button>
             </div>
+          </section>
+        </div>
+
+        <section id="results" class="results-panel" hidden aria-label="Screening findings"></section>
+      </section>
+
+      <section id="history-view" hidden aria-labelledby="history-title">
+        <div class="view-head">
+          <div>
+            <p class="eyebrow">Audit index</p>
+            <h1 id="history-title">Screening history</h1>
+            <p class="section-note">History uses the SQLite audit index. It stores screening metadata only: no OCR text, field values, document images, or filenames. Open a record to load its saved result when available.</p>
           </div>
+          <button type="button" class="ghost-btn" id="refresh-history-btn">Refresh</button>
+        </div>
 
-          <div id="form-message" class="form-message" role="alert" hidden></div>
-
-          <div class="form-actions">
-            <button id="analyze-btn" type="submit" class="primary-btn">
-              <span>Start screening</span>
-              <span class="btn-arrow">→</span>
-            </button>
+        <form class="panel history-filter-panel" id="history-filters" aria-label="Filter screening history">
+          <div class="filter-grid">
+            <label class="field">
+              <span>Screening ID contains</span>
+              <input id="history-search" name="q" type="search" maxlength="128" placeholder="e.g. 9cdc207d">
+            </label>
+            <label class="field">
+              <span>Risk level</span>
+              <select id="history-risk" name="risk_level">
+                <option value="">All risk levels</option>
+                <option value="HIGH">High</option>
+                <option value="MEDIUM">Medium</option>
+                <option value="LOW">Low</option>
+                <option value="UNKNOWN">Unknown</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Review status</span>
+              <select id="history-review" name="manual_review">
+                <option value="">All review states</option>
+                <option value="true">Manual review required</option>
+                <option value="false">No manual review flagged</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>From date (UTC)</span>
+              <input id="history-from" name="date_from" type="date">
+            </label>
+            <label class="field">
+              <span>To date (UTC)</span>
+              <input id="history-to" name="date_to" type="date">
+            </label>
+          </div>
+          <div class="filter-actions">
+            <button type="button" class="ghost-btn" id="history-reset-btn">Clear filters</button>
+            <button type="submit" class="primary-btn">Apply filters</button>
           </div>
         </form>
-      </section>
 
-      <section id="loading" class="panel loading-panel" hidden>
-        <div class="loading-container">
-          <div class="spinner" aria-hidden="true"></div>
-          <h3>Forensic screening in progress</h3>
-          <p class="loading-subtext">Executing the active security pipeline for document checks, face analysis, and risk assessment.</p>
+        <div id="history-message" class="form-message" role="status" hidden></div>
 
-          <ul class="progress-steps" aria-live="polite">
-            <li class="active"><span class="step-indicator">✓</span> Document analysis</li>
-            <li class="active"><span class="step-indicator">✓</span> Face detection</li>
-            <li class="active"><span class="step-indicator">✓</span> Identity verification</li>
-            <li class="active"><span class="step-indicator">✓</span> Tampering analysis</li>
-            <li class="active"><span class="step-indicator">✓</span> Risk assessment</li>
-            <li class="active"><span class="step-indicator">✓</span> Generating explanation</li>
-          </ul>
-          <button id="cancel-btn" type="button" class="ghost-btn cancel-btn">Cancel request</button>
+        <div class="panel history-panel">
+          <div id="history-table-wrap" aria-live="polite">
+            <div class="empty-state">Loading screening history…</div>
+          </div>
+          <div class="history-pager">
+            <button type="button" class="ghost-btn" id="history-prev-btn">Previous</button>
+            <span id="history-page-info">—</span>
+            <button type="button" class="ghost-btn" id="history-next-btn">Next</button>
+          </div>
         </div>
       </section>
-
-      <section id="results" class="results-panel" hidden></section>
     </main>
 
     <footer class="footer-bar">
       <div class="footer-content">
-        <span>SENTINEL · Forensic Intelligence Platform</span>
-        <span>Screening signals are intended to assist human investigators and are not legal determinations.</span>
+        <span>PRAHARI · Document forensics and identity screening prototype</span>
+        <span>Screening signals assist human investigators. They are not legal determinations, government verification, or definitive proof of fraud.</span>
       </div>
     </footer>
   </div>
 
+  <script src="/js/config.js"></script>
   <script src="/js/helpers.js"></script>
   <script src="/js/app.js"></script>
 </body>

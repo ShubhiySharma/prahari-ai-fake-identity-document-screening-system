@@ -47,3 +47,5 @@ ervicesrisk.pyGet-Content backendservicesrisk.py
 
 # Logs
 *.log
+# Keep the example environment file tracked.
+!.env.example

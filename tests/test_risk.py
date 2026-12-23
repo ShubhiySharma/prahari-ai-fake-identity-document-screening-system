@@ -93,6 +93,18 @@ def test_missing_identity_is_not_checked():
     assert result["signals"]["deepfake"] == "NOT_CHECKED"
 
 
+def test_low_risk_with_unavailable_signal_requires_review_without_passed_claim():
+    result = assess_risk(
+        tampering={"prediction": "REAL", "tamper_probability": 0.08},
+        identity={"prediction": "MATCH", "match_probability": 0.97},
+        deepfake={"prediction": "MODEL UNAVAILABLE"},
+    )
+    assert result["risk_level"] == "LOW"
+    assert result["requires_manual_review"] is True
+    assert "manual review" in result["recommended_action"].lower()
+    assert "Verification Passed" not in result["recommended_action"]
+
+
 def test_does_not_fabricate_probabilities():
     result = assess_risk(
         tampering={"prediction": "TAMPERED"},

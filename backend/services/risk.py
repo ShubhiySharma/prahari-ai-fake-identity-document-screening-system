@@ -532,6 +532,13 @@ def assess_risk(
     summary_explanation, recommended_action = explain_overall_risk(
         risk_level, risk_score, signals_dict
     )
+    if risk_level == "LOW" and requires_manual_review:
+        # A requested signal was unavailable or incomplete. Do not tell an
+        # investigator that automated verification passed in that case.
+        recommended_action = (
+            "Low automated screening risk, but manual review is required "
+            "because one or more requested signals were unavailable or incomplete."
+        )
 
     evidence_breakdown = {
         "identity": {
