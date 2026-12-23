@@ -88,6 +88,7 @@ jobs:
             tests/test_deepfake_model.py \
             tests/test_error_responses.py \
             tests/test_evaluation_harness.py \
+            tests/test_evaluation_scorers.py \
             tests/test_identity_quality.py \
             tests/test_metrics.py \
             tests/test_mrz_service.py \
