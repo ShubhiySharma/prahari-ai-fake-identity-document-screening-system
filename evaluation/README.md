@@ -1,7 +1,8 @@
 # Evaluation harness
 
-Reproducible evaluation for the identity/tampering and deepfake models. It runs
-without a private dataset or GPU and depends only on the Python standard library.
+Reproducible evaluation for the identity/tampering and deepfake models. The
+default precomputed-score path runs without a private dataset, GPU, or optional
+AI packages and depends only on the Python standard library.
 
 ## Commands
 
@@ -59,7 +60,8 @@ harness. Model imports must stay lazy inside the scorer.
 SHA-256, the split summary, scorer provenance (`scorer.name` and `model` when
 available), unscored counts/by-reason/records, and the metric values for the
 overall, seen and unseen subsets and for each category. The CSV includes the
-`scorer` name and `unscored_items` count alongside the existing metric columns.
+`scorer` name, `scorer_model` provenance, and `unscored_items` count alongside the
+existing metric columns.
 
 ## Guarantees
 

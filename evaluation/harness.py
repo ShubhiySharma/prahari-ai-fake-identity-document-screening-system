@@ -241,7 +241,9 @@ def write_reports(
 
     json_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    scorer_name = (report.get("scorer") or {}).get("name", "")
+    scorer_meta = report.get("scorer") or {}
+    scorer_name = scorer_meta.get("name", "")
+    scorer_model = scorer_meta.get("model") or ""
 
     def csv_row(prefix: list[Any], subset: dict[str, Any]) -> list[Any]:
         metrics = subset["metrics"] or {}
@@ -256,13 +258,14 @@ def write_reports(
             metrics.get("roc_auc"),
             scorer_name,
             subset.get("unscored_items", subset["items"] - subset["scored_items"]),
+            scorer_model,
         ]
 
     with csv_path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
         writer.writerow(
             ["subset", "category", "items", "scored_items", "accuracy", "precision",
-             "recall", "f1", "roc_auc", "scorer", "unscored_items"]
+             "recall", "f1", "roc_auc", "scorer", "unscored_items", "scorer_model"]
         )
         for subset_name in ("overall", "seen", "unseen"):
             writer.writerow(csv_row([subset_name, ""], report["subsets"][subset_name]))

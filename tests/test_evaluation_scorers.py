@@ -120,6 +120,19 @@ def test_deepfake_scorer_missing_and_unreadable_paths(tmp_path):
     assert unreadable.reason == "unreadable image"
 
 
+def test_deepfake_scorer_adapter_failure_is_unscored(tmp_path):
+    _make_png(tmp_path / "face.png")
+
+    def broken_adapter(image):
+        raise RuntimeError("simulated model load failure")
+
+    outcome = scorers.DeepfakeScorer(adapter=broken_adapter).score(
+        _record(path="face.png"), tmp_path
+    )
+    assert outcome.score is None
+    assert outcome.reason == "deepfake model failed to run"
+
+
 def test_deepfake_scorer_no_face_and_unavailable_are_unscored(tmp_path):
     _make_png(tmp_path / "face.png")
 
@@ -216,6 +229,7 @@ def test_build_report_with_scorer_tracks_provenance_and_unscored(tmp_path):
     overall_row = next(row for row in rows if row["subset"] == "overall")
     assert overall_row["scorer"] == "deepfake"
     assert overall_row["unscored_items"] == "1"
+    assert overall_row["scorer_model"] == "fake/model-v1"
 
 
 def test_precomputed_report_carries_scorer_metadata_and_unscored_counts(tmp_path):
