@@ -81,6 +81,7 @@ jobs:
             tests/test_barcode_service.py \
             tests/test_concurrency.py \
             tests/test_dashboard_request_handling.py \
+            tests/test_docker_configuration.py \
             tests/test_deepfake_model.py \
             tests/test_error_responses.py \
             tests/test_evaluation_harness.py \

@@ -65,11 +65,38 @@ GitHub Actions runs Ruff's fatal-error checks, Python and frontend syntax checks
 
 ## Docker
 
+The default image runs as the non-root user `prahari` (UID/GID `10001`), copies only the build context allowed by `.dockerignore`, creates `/app/uploads`, `/app/results`, and `/app/reports` with ownership for that user, and includes no optional AI packages.
+
 ```powershell
 docker compose up --build
 ```
 
-Then open `http://localhost:8000`.
+Then open `http://localhost:8000`. The image defines a `HEALTHCHECK` that runs every 10 seconds (5-second timeout, 5-second start period, 3 retries) using Python's standard library `urllib.request.urlopen("http://127.0.0.1:8000/api/health", timeout=5)`. It exits non-zero when the health endpoint is unavailable, so no `curl` package is needed. Check container health with:
+
+```powershell
+docker compose ps
+docker inspect --format "{{json .State.Health}}" <container-name-or-id>
+```
+
+To build and run the image directly:
+
+```powershell
+docker build -t prahari-test .
+docker run --rm -p 8000:8000 prahari-test
+```
+
+No secret, `.env` file, model weight, virtual environment, cache, upload, result, report, or large local dataset is copied into the image. Environment variables remain runtime configuration; the default image is still demo/core-only.
+
+### Bind-mount permissions on Linux and macOS
+
+`docker-compose.yml` bind-mounts `./uploads` and `./results` into the container. Because the container runs as UID/GID `10001`, those host directories must be writable by UID `10001` on Linux. Docker creates missing bind-mount directories as root, which can make uploads and result writes fail. Before starting Compose on Linux, prepare them:
+
+```bash
+mkdir -p uploads results
+sudo chown -R 10001:10001 uploads results
+```
+
+On Docker Desktop for Windows and macOS, bind-mount permissions are usually translated automatically. If writes still fail, apply the same ownership preparation inside the Linux VM/context or use named volumes. Do not switch the container back to root to work around host permissions.
 
 ## API
 
