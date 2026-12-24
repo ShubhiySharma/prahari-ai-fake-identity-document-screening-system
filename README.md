@@ -276,23 +276,50 @@ JPEG resaving, screenshots, resizing, scan noise and ordinary texture can create
 
 A frontend-only Cloudflare deployment cannot provide screening history, report generation, or persistent uploads. No frontend code fakes these services when the backend is unreachable.
 
-## Production deployment: Cloudflare Pages + FastAPI
+## Production deployment: Vercel + FastAPI on Render
 
 Do not deploy the static frontend alone and assume that it also deploys the
-Python backend. The recommended production layout keeps the API on FastAPI and
-uses Cloudflare Pages as a secure static frontend plus a small API proxy.
+Python backend. The production layout keeps the API on FastAPI and serves the
+static frontend with a small same-origin API proxy.
 
-### Recommended architecture
+Live URLs for this repository:
+
+- Frontend: `https://prahari-ai.vercel.app`
+- Backend: `https://prahari-api.onrender.com`
+
+### Architecture
 
 1. **FastAPI backend on Render** using `render.yaml` or a Python web service.
+   - Repository: `ShubhiySharma/prahari-ai-fake-identity-document-screening-system`
+   - Branch: `main`
    - Build command: `python -m pip install -r requirements.txt`
    - Start command: `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`
    - Health check path: `/api/health`
    - Python version: 3.11.11
-2. **Cloudflare Pages** serves `frontend/` and the `/functions/api/[[path]].js`
-   proxy. The proxy forwards `/api/*` to Render and injects the API key from a
-   Pages secret. The browser never sees the key, and no browser CORS preflight
-   is needed for the normal Pages path.
+2. **Vercel** serves `frontend/` and runs the `api/proxy.mjs` function.
+   `vercel.json` routes `/api/*` to the function, keeps the original request
+   path, and the function forwards the request to Render with the API key from
+   Vercel environment variables. The browser never sees the key, and no browser
+   CORS preflight is needed.
+
+### Vercel configuration
+
+- Framework preset: Other (`vercel.json` sets `framework: null`)
+- Build command: `node scripts/build_frontend_config.mjs`
+- Output directory: `frontend`
+- Function: `api/proxy.mjs` (detected from the root `api/` directory)
+- Environment variables:
+  - `PRAHARI_BACKEND_URL` = `https://prahari-api.onrender.com`
+  - `PRAHARI_API_KEY` = the same value as the Render `API_KEY`, stored as a secret
+
+Leave `PRAHARI_API_BASE` unset for the Vercel proxy. The build script then
+writes an empty same-origin value, so the browser calls `/api/*` on Vercel.
+
+### Cloudflare Pages alternative
+
+**Cloudflare Pages** can serve the same `frontend/` directory with the
+`/functions/api/[[path]].js` proxy instead of Vercel. That proxy forwards
+`/api/*` to Render and injects the API key from a Pages secret.
 
 ### Backend environment variables
 
@@ -303,7 +330,7 @@ Set these in Render:
 | `DEMO_MODE` | `true` for the current demo/core-only deployment |
 | `MAX_UPLOAD_MB` | `10` |
 | `API_KEY` | A generated secret, for example `openssl rand -hex 32` |
-| `CORS_ORIGINS` | The exact Pages origin, for example `https://prahari.pages.dev` |
+| `CORS_ORIGINS` | The exact frontend origin, for example `https://prahari-ai.vercel.app` |
 | `DATA_DIR` | Only when using a persistent volume, for example `/var/data` |
 
 `DATA_DIR` moves uploads, results and `audit.sqlite` together. Without it, the
@@ -312,7 +339,7 @@ may be left unset so it follows `DATA_DIR`.
 
 ### Cloudflare Pages configuration
 
-- Production branch: merge `feat/guided-forensic-workbench` into `main` first.
+- Production branch: `main`
 - Build command: `node scripts/build_frontend_config.mjs`
 - Build output directory: `frontend`
 - Functions directory: repository root `functions/` (Pages detects it automatically)

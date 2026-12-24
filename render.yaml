@@ -19,7 +19,7 @@ services:
       - key: API_KEY
         sync: false
       - key: CORS_ORIGINS
-        sync: false
+        value: https://prahari-ai.vercel.app
       # Optional durable storage: attach a Render persistent disk mounted at
       # /var/data and uncomment DATA_DIR. A persistent disk requires a paid
       # Render plan; the free plan uses an ephemeral filesystem.

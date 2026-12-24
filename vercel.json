@@ -1,0 +1,25 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "node scripts/build_frontend_config.mjs",
+  "outputDirectory": "frontend",
+  "functions": {
+    "api/proxy.mjs": {
+      "supportsCancellation": true
+    }
+  },
+  "routes": [
+    {
+      "src": "/api/(.*)",
+      "dest": "/api/proxy",
+      "transforms": [
+        {
+          "type": "request.path",
+          "op": "set",
+          "args": "/api/$1"
+        }
+      ]
+    },
+    { "handle": "filesystem" }
+  ]
+}

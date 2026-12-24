@@ -48,7 +48,8 @@ jobs:
           node --check frontend/js/app.js
           node --check scripts/build_frontend_config.mjs
           node --check "functions/api/[[path]].js"
-          node --test frontend/tests/helpers.test.mjs frontend/tests/workbench.test.mjs frontend/tests/pages-proxy.test.mjs
+          node --check api/proxy.mjs
+          node --test frontend/tests/helpers.test.mjs frontend/tests/workbench.test.mjs frontend/tests/pages-proxy.test.mjs frontend/tests/vercel-proxy.test.mjs
 
   test:
     name: test

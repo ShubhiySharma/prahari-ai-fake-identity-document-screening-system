@@ -365,22 +365,34 @@ document.addEventListener('DOMContentLoaded', () => {
     if (healthDot) healthDot.classList.toggle('offline', !online);
   };
 
+  // Free backend hosting can wake slowly. Retry before reporting offline so a
+  // cold start or a transient proxy error is not shown as a lost connection.
+  const HEALTH_RETRY_DELAYS_MS = [2000, 4000, 8000];
+
   const checkHealth = async () => {
-    try {
-      const response = await fetch(apiUrl(API_BASE, '/api/health'), { headers: authHeaders() });
-      if (!response.ok) throw new Error('Health request failed');
-      const data = await response.json();
-      if (!data || data.status !== 'ok' || typeof data.mode !== 'string') {
-        throw new Error('Unexpected health response');
+    for (let attempt = 0; attempt <= HEALTH_RETRY_DELAYS_MS.length; attempt += 1) {
+      try {
+        const response = await fetch(apiUrl(API_BASE, '/api/health'), { headers: authHeaders() });
+        if (!response.ok) throw new Error('Health request failed');
+        const data = await response.json();
+        if (!data || data.status !== 'ok' || typeof data.mode !== 'string') {
+          throw new Error('Unexpected health response');
+        }
+        setHealth(true, `Backend online · ${data.mode}`);
+        const modeNote = data.mode === 'DEMO'
+          ? 'DEMO mode: heuristic and optional signals are labelled in the evidence explorer.'
+          : 'AI MODEL mode: check each signal block for its reported mode and availability.';
+        const healthMode = document.querySelector('#runtime-mode-note');
+        if (healthMode) healthMode.textContent = modeNote;
+        return;
+      } catch {
+        if (attempt < HEALTH_RETRY_DELAYS_MS.length) {
+          if (healthText) healthText.textContent = 'Checking backend…';
+          await new Promise((resolve) => window.setTimeout(resolve, HEALTH_RETRY_DELAYS_MS[attempt]));
+          continue;
+        }
+        setHealth(false, 'Backend not reachable');
       }
-      setHealth(true, `Backend online · ${data.mode}`);
-      const modeNote = data.mode === 'DEMO'
-        ? 'DEMO mode: heuristic and optional signals are labelled in the evidence explorer.'
-        : 'AI MODEL mode: check each signal block for its reported mode and availability.';
-      const healthMode = document.querySelector('#runtime-mode-note');
-      if (healthMode) healthMode.textContent = modeNote;
-    } catch (error) {
-      setHealth(false, 'Backend not reachable');
     }
   };
 
