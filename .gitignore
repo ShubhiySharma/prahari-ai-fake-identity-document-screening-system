@@ -5,6 +5,9 @@
 .venv/
 venv/
 
+# Local Vercel project link
+.vercel/
+
 # Python
 __pycache__/
 *.py[cod]
