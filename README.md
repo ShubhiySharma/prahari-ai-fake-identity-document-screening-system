@@ -284,8 +284,11 @@ static frontend with a small same-origin API proxy.
 
 Live URLs for this repository:
 
-- Frontend: `https://prahari-ai.vercel.app`
-- Backend: `https://prahari-api.onrender.com`
+- Frontend (workbench): `https://prahari-workbench.vercel.app`
+- Backend (workbench): `https://prahari-workbench-api.onrender.com`
+- Legacy deployment (left unchanged): frontend `https://prahari-ai.vercel.app`, backend `https://prahari-api.onrender.com`
+
+The workbench deployment currently runs with `DEMO_MODE=true`. The health endpoint reports which optional engines are available; the heuristic tampering, validation and report workflows run in the backend, while unavailable OCR, face-match and deepfake models are reported explicitly and never replaced with fake passes.
 
 ### Architecture
 
@@ -309,7 +312,7 @@ Live URLs for this repository:
 - Output directory: `frontend`
 - Function: `api/proxy.mjs` (detected from the root `api/` directory)
 - Environment variables:
-  - `PRAHARI_BACKEND_URL` = `https://prahari-api.onrender.com`
+  - `PRAHARI_BACKEND_URL` = `https://prahari-workbench-api.onrender.com`
   - `PRAHARI_API_KEY` = the same value as the Render `API_KEY`, stored as a secret
 
 Leave `PRAHARI_API_BASE` unset for the Vercel proxy. The build script then
@@ -330,7 +333,7 @@ Set these in Render:
 | `DEMO_MODE` | `true` for the current demo/core-only deployment |
 | `MAX_UPLOAD_MB` | `10` |
 | `API_KEY` | A generated secret, for example `openssl rand -hex 32` |
-| `CORS_ORIGINS` | The exact frontend origin, for example `https://prahari-ai.vercel.app` |
+| `CORS_ORIGINS` | The exact frontend origin, for example `https://prahari-workbench.vercel.app` |
 | `DATA_DIR` | Only when using a persistent volume, for example `/var/data` |
 
 `DATA_DIR` moves uploads, results and `audit.sqlite` together. Without it, the
@@ -344,7 +347,7 @@ may be left unset so it follows `DATA_DIR`.
 - Build output directory: `frontend`
 - Functions directory: repository root `functions/` (Pages detects it automatically)
 - Runtime environment variables:
-  - `PRAHARI_BACKEND_URL` = the Render service URL, for example `https://prahari-api.onrender.com`
+  - `PRAHARI_BACKEND_URL` = the Render service URL, for example `https://prahari-workbench-api.onrender.com`
   - `PRAHARI_API_KEY` = the same value as backend `API_KEY`, stored as a secret
 
 Leave `PRAHARI_API_BASE` unset for the Pages proxy. `scripts/build_frontend_config.mjs`
