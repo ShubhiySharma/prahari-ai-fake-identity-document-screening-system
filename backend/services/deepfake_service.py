@@ -8,6 +8,8 @@ from backend.services.deepfake_model import predict
 logger = logging.getLogger(__name__)
 from backend.services.identity_v2_service import get_face_analyzer
 
+_DEFAULT_GET_FACE_ANALYZER = get_face_analyzer
+
 def analyze_deepfake(image: np.ndarray) -> dict:
     if image is None or image.size == 0:
         return {
@@ -17,6 +19,25 @@ def analyze_deepfake(image: np.ndarray) -> dict:
             "face_count": 0,
             "face_detected": False,
             "note": "No valid image was provided for deepfake analysis.",
+        }
+
+    from backend.services import identity_v2_service
+
+    if (
+        get_face_analyzer is _DEFAULT_GET_FACE_ANALYZER
+        and getattr(identity_v2_service, "FaceAnalysis", None) is None
+    ):
+        # Core install: InsightFace is not part of requirements.txt. Report the
+        # missing engine clearly without logging an expected import failure.
+        return {
+            "status": "FACE_DETECTOR_ERROR",
+            "prediction": "MODEL UNAVAILABLE",
+            "manipulation_probability_estimate": None,
+            "face_count": 0,
+            "face_detected": False,
+            "error_code": ErrorCode.FACE_DETECTOR_UNAVAILABLE.value,
+            "note": "Face-deepfake analysis is not installed on this server. "
+                    "This is not a deepfake finding and not a pass. Face matching still uses the lightweight OpenCV path.",
         }
 
     try:

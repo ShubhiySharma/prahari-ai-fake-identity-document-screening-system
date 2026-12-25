@@ -43,11 +43,13 @@ def test_engine_availability_reports_without_loading(monkeypatch):
 
     def fake_find_spec(name):
         seen.append(name)
-        return object() if name == "easyocr" else None
+        return object() if name == "rapidocr_onnxruntime" else None
 
     monkeypatch.setattr(config.importlib.util, "find_spec", fake_find_spec)
-    assert config.engine_availability() == {"ocr": True, "face_model": False}
-    assert seen == ["easyocr", "insightface"]
+    availability = config.engine_availability()
+    assert set(availability) == {"ocr", "face_model"}
+    assert availability["ocr"] is True
+    assert seen == ["rapidocr_onnxruntime", "easyocr", "insightface"]
 
 
 @pytest.fixture

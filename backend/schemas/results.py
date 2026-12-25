@@ -9,6 +9,8 @@ class AnalysisResponse(BaseModel):
     mode: str
     screening_risk: str
     risk_score: int = Field(ge=0, le=100)
+    verdict: str | None = None
+    verdict_explanation: str | None = None
     reasons: list[str]
     ocr: dict[str, Any]
     barcode: dict[str, Any] | None = None

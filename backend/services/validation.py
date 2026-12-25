@@ -121,6 +121,22 @@ def validate(ocr: dict) -> dict:
     if expiry:
         checks.append({"rule": "Expiry date extracted", "status": "PASS"})
 
+    average_conf = ocr.get("average_confidence")
+    if isinstance(average_conf, (int, float)):
+        if average_conf < 0.60:
+            checks.append({
+                "rule": "OCR text confidence",
+                "status": "WARNING",
+                "note": f"Low mean OCR token confidence ({average_conf:.2f}). Verify every field manually.",
+            })
+            reasons.append("OCR text confidence is low; verify extracted fields against the original document.")
+        else:
+            checks.append({
+                "rule": "OCR text confidence",
+                "status": "PASS",
+                "note": f"Mean OCR token confidence {average_conf:.2f}.",
+            })
+
     mrz_checks, mrz_reasons = _mrz_checks(ocr, fields)
     checks.extend(mrz_checks)
     reasons.extend(mrz_reasons)

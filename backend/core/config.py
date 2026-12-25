@@ -163,14 +163,36 @@ def runtime_mode(demo_mode: bool | None = None) -> str:
 def engine_availability() -> dict[str, bool]:
     """Which optional engines are installed, without loading any model.
 
-    find_spec only checks that the package exists; importing easyocr /
-    insightface (let alone building a reader) is exactly the heavy work
-    a health check should not trigger.
+    find_spec only checks that a package exists; importing OCR or face
+    packages (let alone building a reader) is exactly the heavy work a
+    health check should not trigger. The OpenCV YuNet + SFace face models
+    are downloaded lazily on first use, so availability reports the engine
+    capability, not whether the cache files already exist.
     """
-    return {
-        "ocr": importlib.util.find_spec("easyocr") is not None,
-        "face_model": importlib.util.find_spec("insightface") is not None,
-    }
+    rapid_spec = importlib.util.find_spec("rapidocr_onnxruntime")
+    easy_spec = importlib.util.find_spec("easyocr")
+    ocr = rapid_spec is not None or easy_spec is not None
+    face_model = importlib.util.find_spec("insightface") is not None
+    if not face_model:
+        try:
+            import cv2
+
+            face_model = hasattr(cv2, "FaceDetectorYN") and hasattr(cv2, "FaceRecognizerSF")
+        except Exception:
+            face_model = False
+    return {"ocr": ocr, "face_model": face_model}
+# Lightweight OpenCV face models (YuNet + SFace) for consented 1:1 comparison.
+# Model files are downloaded lazily into FACE_MODEL_DIR and are not committed.
+FACE_MODEL_DIR = os.getenv("FACE_MODEL_DIR", str(ROOT / "models" / "face"))
+FACE_MODEL_DOWNLOAD = os.getenv("FACE_MODEL_DOWNLOAD", "true").strip().lower() not in {
+    "false",
+    "0",
+    "no",
+    "off",
+}
+FACE_MATCH_COSINE_THRESHOLD = parse_score_threshold(
+    "FACE_MATCH_COSINE_THRESHOLD", os.getenv("FACE_MATCH_COSINE_THRESHOLD"), 0.50
+)
 DEEPFAKE_MODEL_ID = os.getenv("DEEPFAKE_MODEL_ID", "dima806/deepfake_vs_real_image_detection")
 HF_HOME = os.getenv("HF_HOME", str(ROOT / ".hf-cache"))
 # Non-sensitive screening metadata index. Created lazily by audit_store.

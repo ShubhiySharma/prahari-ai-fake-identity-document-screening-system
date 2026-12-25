@@ -41,17 +41,19 @@
           <div class="hero-copy">
             <p class="eyebrow">Guided screening workflow</p>
             <h1 id="screening-title">Inspect the document. Test the signals. Record the limits.</h1>
-            <p class="hero-text">Upload a synthetic or authorised specimen, check image quality, choose a screening mode, explore actual backend evidence, and prepare an investigator report.</p>
+            <p class="hero-text">Select a synthetic or authorised specimen, check image quality, choose a screening mode, explore actual backend evidence, and prepare an investigator report.</p>
             <div class="hero-tags">
-              <span class="tag">DEMO heuristics are labelled as heuristics</span>
+              <span class="tag">Real OCR: RapidOCR (ONNX, on this server)</span>
+              <span class="tag">Face similarity: YuNet + SFace</span>
+              <span class="tag">Heuristics are labelled as heuristics</span>
               <span class="tag">Human review required</span>
-              <span class="tag">Not government verification</span>
             </div>
           </div>
           <div class="hero-aside">
             <div class="hero-aside-title">Evidence-first workflow</div>
             <ol class="hero-list">
-              <li>Every signal is shown with its status and limits.</li>
+              <li>Pick a synthetic specimen, or upload your own authorised image.</li>
+              <li>Start screening, inspect the evidence, then download a report.</li>
               <li>Missing models are shown as unavailable, never as a pass.</li>
               <li>History stores screening metadata only, not OCR or images.</li>
             </ol>
@@ -66,7 +68,7 @@
             </div>
             <span class="demo-tag">Repository specimens</span>
           </div>
-          <p class="section-note">These are fictional, visibly marked specimens from the repository. Loading one selects the document for the guided workflow; it does not run analysis yet.</p>
+          <p class="section-note">These are fictional, visibly marked specimens from the repository. Loading one selects the document (and a reference face when listed) for the guided workflow. Continue through the steps to run use a sample, choose <strong>Full Forensic Scan</strong> or <strong>Identity Verification</strong>, and review the evidence.</p>
           <div class="scenario-grid" id="scenario-grid"></div>
         </section>
 
@@ -87,7 +89,7 @@
               <span class="notice-icon" aria-hidden="true">i</span>
               <div>
                 <strong id="setup-title">Prepare the evidence images.</strong>
-                Use only synthetic or authorised documents. Upload an identity document image. Add a live selfie or reference face only when a biometric 1:1 comparison is needed.
+                Use only synthetic or authorised documents. Select an identity document image. Add a live selfie or reference face only when a biometric 1:1 comparison is needed.
               </div>
             </div>
 
@@ -108,6 +110,10 @@
                         <small>PNG, JPG, or WebP · up to 10 MB · maximum 10,000 px side</small>
                         <div class="file-chosen" id="doc-chosen" hidden></div>
                       </div>
+                      <div class="upload-preview" id="doc-preview-wrap" hidden>
+                        <img id="doc-preview" alt="Selected identity document preview">
+                        <span class="upload-preview-caption">Document preview</span>
+                      </div>
                     </div>
                   </div>
 
@@ -124,6 +130,10 @@
                         <strong id="selfie-label">Upload live selfie or reference face</strong>
                         <small>Required for Identity Verification mode</small>
                         <div class="file-chosen" id="selfie-chosen" hidden></div>
+                      </div>
+                      <div class="upload-preview" id="selfie-preview-wrap" hidden>
+                        <img id="selfie-preview" alt="Selected reference face preview">
+                        <span class="upload-preview-caption">Reference face preview</span>
                       </div>
                     </div>
                   </div>

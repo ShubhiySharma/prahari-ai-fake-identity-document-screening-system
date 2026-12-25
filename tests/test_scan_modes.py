@@ -102,8 +102,12 @@ def _install_pipeline_stubs(monkeypatch, tmp_path, *, identity_result=None):
         }
 
     identity_module.verify_identity = fake_verify
+
+    face_match_module = types.ModuleType("backend.services.face_match_service")
+    face_match_module.verify_faces = fake_verify
     monkeypatch.setitem(sys.modules, "backend.services.deepfake_service", deepfake_module)
     monkeypatch.setitem(sys.modules, "backend.services.identity_v2_service", identity_module)
+    monkeypatch.setitem(sys.modules, "backend.services.face_match_service", face_match_module)
     monkeypatch.setattr(main, "extract_fields", fake_ocr)
     monkeypatch.setattr(main, "screen_barcode", fake_barcode)
     monkeypatch.setattr(main, "validate", lambda _ocr: {"status": "PASS", "checks": [], "reasons": []})

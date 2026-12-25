@@ -38,7 +38,7 @@ from backend.services.preprocessing import preprocess
 from backend.services.ocr_service import extract_fields
 from backend.services.validation import validate
 from backend.services.barcode_service import screen_barcode
-from backend.services.forensics import analyze_tampering
+from backend.services.forensics import analyze_metadata, analyze_tampering
 from backend.services.risk import assess_risk, score
 
 app = FastAPI(lifespan=analysis_lifespan, title="AI-Based Fake Identity & Document Screening", version="0.1.0", description="Research/hackathon prototype. Results are screening cues, never an authenticity determination.")
@@ -258,6 +258,9 @@ def analyze_sync(original_path, selfie_path, scan_mode="full"):
         if validation['status'] == 'PASS':
             validation['status'] = 'WARNING'
     tampering, overlay = analyze_tampering(processed)
+    # Metadata is read from the untouched original upload, not the enhanced copy.
+    if isinstance(tampering, dict):
+        tampering["metadata"] = analyze_metadata(original_path)
     heatmap_path = RESULTS / f"{image_id}_heatmap.jpg"
     cv2.imwrite(str(heatmap_path), overlay)
 
@@ -268,9 +271,9 @@ def analyze_sync(original_path, selfie_path, scan_mode="full"):
         # selfie (the biometric check). Do not run the document deepfake pass
         # first because its result would be overwritten.
         from backend.services.deepfake_service import analyze_deepfake
-        from backend.services.identity_v2_service import verify_identity
+        from backend.services.face_match_service import verify_faces
         selfie_img = cv2.imread(str(selfie_path))
-        face_match = guarded(verify_identity, image, selfie_img)
+        face_match = guarded(verify_faces, image, selfie_img)
         deepfake = guarded(analyze_deepfake, selfie_img)
     elif want_deepfake:
         from backend.services.deepfake_service import analyze_deepfake
@@ -291,6 +294,8 @@ def analyze_sync(original_path, selfie_path, scan_mode="full"):
         mode=runtime_mode(),
         screening_risk=risk_assessment["risk_level"],
         risk_score=risk_assessment["risk_score"],
+        verdict=risk_assessment.get("verdict"),
+        verdict_explanation=risk_assessment.get("verdict_explanation"),
         reasons=risk_assessment["reasons"],
         ocr=ocr,
         barcode=barcode,
@@ -432,8 +437,8 @@ async def verify_identity_v2_endpoint(document: UploadFile = File(...), selfie: 
     return await run_analysis(app, identity_sync, doc_path, selfie_path)
 
 def identity_sync(doc_path, selfie_path):
-    from backend.services.identity_v2_service import verify_identity
-    return guarded(verify_identity, cv2.imread(str(doc_path)), cv2.imread(str(selfie_path)))
+    from backend.services.face_match_service import verify_faces
+    return guarded(verify_faces, cv2.imread(str(doc_path)), cv2.imread(str(selfie_path)))
 
 
 @app.get("/api/result/{result_id}", response_model=AnalysisResponse, dependencies=[Depends(require_api_key)])

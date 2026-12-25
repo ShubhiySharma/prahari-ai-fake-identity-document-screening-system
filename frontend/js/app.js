@@ -70,6 +70,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const selfieInput = document.querySelector('#selfie');
   const docChosen = document.querySelector('#doc-chosen');
   const selfieChosen = document.querySelector('#selfie-chosen');
+  const docPreviewWrap = document.querySelector('#doc-preview-wrap');
+  const docPreview = document.querySelector('#doc-preview');
+  const selfiePreviewWrap = document.querySelector('#selfie-preview-wrap');
+  const selfiePreview = document.querySelector('#selfie-preview');
   const uploadHint = document.querySelector('#upload-hint');
   const uploadContinueBtn = document.querySelector('#upload-continue-btn');
   const qualityBackBtn = document.querySelector('#quality-back-btn');
@@ -99,11 +103,13 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   const scenarioDefinitions = [
-    { id: 'genuine', label: 'Genuine specimen', description: 'Synthetic specimen with basic document fields.', path: '/demo/demo_real_01.png' },
+    { id: 'genuine', label: 'Genuine specimen', description: 'Synthetic specimen with readable document fields. Use Quick or Full scan.', path: '/demo/demo_real_01.png' },
     { id: 'alternate', label: 'Second specimen', description: 'Different synthetic portrait and field values.', path: '/demo/demo_real_02.png' },
-    { id: 'text-tampered', label: 'Text altered specimen', description: 'Identifier field visibly altered for review practice.', path: '/demo/demo_text_tampered_01.png' },
-    { id: 'photo-tampered', label: 'Photo altered specimen', description: 'Portrait area changed on a synthetic document.', path: '/demo/demo_photo_tampered_01.png' },
+    { id: 'text-tampered', label: 'Text altered specimen', description: 'Identifier field altered on a patch with a different paper tone. Use Integrity or Full scan.', path: '/demo/demo_text_tampered_01.png' },
+    { id: 'photo-tampered', label: 'Photo altered specimen', description: 'Portrait area visibly changed. Compare the portrait and evidence manually.', path: '/demo/demo_photo_tampered_01.png' },
     { id: 'synthetic-face', label: 'Synthetic face specimen', description: 'Marked specimen with synthetic facial features.', path: '/demo/demo_deepfake_01.png' },
+    { id: 'portrait-match', label: 'Face match specimen', description: 'Synthetic portrait document plus the matching synthetic reference face. Use Identity Verification mode.', path: '/demo/demo_portrait_01.png', selfiePath: '/demo/selfie_meera_01.jpg' },
+    { id: 'portrait-mismatch', label: 'Different person specimen', description: 'Same synthetic portrait document plus a different synthetic reference face. Use Identity Verification mode.', path: '/demo/demo_portrait_01.png', selfiePath: '/demo/selfie_other_01.jpg' },
   ];
 
   const state = {
@@ -189,10 +195,36 @@ document.addEventListener('DOMContentLoaded', () => {
     element.hidden = false;
   };
 
+  const previewUrls = { doc: null, selfie: null };
+  const setFilePreview = (kind, file, imageEl, wrapEl) => {
+    if (!imageEl || !wrapEl) return;
+    if (previewUrls[kind]) {
+      URL.revokeObjectURL(previewUrls[kind]);
+      previewUrls[kind] = null;
+    }
+    if (!file) {
+      imageEl.removeAttribute('src');
+      wrapEl.hidden = true;
+      return;
+    }
+    try {
+      const url = URL.createObjectURL(file);
+      previewUrls[kind] = url;
+      imageEl.src = url;
+      wrapEl.hidden = false;
+    } catch (error) {
+      wrapEl.hidden = true;
+    }
+  };
+
   const updateSelectedFileLabels = () => {
-    setChosenLabelFromFile(currentDocFile(), docChosen);
-    setChosenLabelFromFile(currentSelfieFile(), selfieChosen);
-    if (uploadHint && currentDocFile()) {
+    const docFile = currentDocFile();
+    const selfieFile = currentSelfieFile();
+    setChosenLabelFromFile(docFile, docChosen);
+    setChosenLabelFromFile(selfieFile, selfieChosen);
+    setFilePreview('doc', docFile, docPreview, docPreviewWrap);
+    setFilePreview('selfie', selfieFile, selfiePreview, selfiePreviewWrap);
+    if (uploadHint && docFile) {
       uploadHint.textContent = 'Image selected. Continue to run the browser-side quality check.';
     }
   };
@@ -431,13 +463,18 @@ document.addEventListener('DOMContentLoaded', () => {
         uploadHint.textContent = `Loading ${scenario.label}…`;
         try {
           const file = await loadScenarioFile(scenario.path, scenario.path.split('/').pop());
+          const selfieFile = scenario.selfiePath
+            ? await loadScenarioFile(scenario.selfiePath, scenario.selfiePath.split('/').pop())
+            : null;
           if (form) form.reset();
           state.docFile = file;
           activeDemoDocument = file;
-          state.selfieFile = null;
-          activeDemoSelfie = null;
-          selfieChosen.hidden = true;
-          selfieChosen.textContent = '';
+          state.selfieFile = selfieFile;
+          activeDemoSelfie = selfieFile;
+          if (!selfieFile) {
+            selfieChosen.hidden = true;
+            selfieChosen.textContent = '';
+          }
           resetQuality();
           updateSelectedFileLabels();
           await runQualityChecks();
@@ -1545,10 +1582,184 @@ document.addEventListener('DOMContentLoaded', () => {
     }, { once: true });
   };
 
+  const VERDICT_META = {
+    VERIFIED: {
+      label: 'VERIFIED',
+      headline: 'No anomaly found by the requested checks',
+      description: 'All requested checks completed and none found a problem. This is a screening outcome, not a legal guarantee of authenticity.',
+    },
+    FLAGGED: {
+      label: 'FLAGGED',
+      headline: 'Suspicious evidence found',
+      description: 'One or more checks found evidence that needs manual investigation.',
+    },
+    UNKNOWN: {
+      label: 'UNKNOWN',
+      headline: 'Inconclusive result',
+      description: 'At least one requested check did not complete or returned a warning. Missing checks are not passes.',
+    },
+    MODEL_UNAVAILABLE: {
+      label: 'MODEL UNAVAILABLE',
+      headline: 'Requested models did not run',
+      description: 'The verification models were not available. No check was treated as a pass.',
+    },
+  };
+
+  const resolveVerdict = (data) => {
+    const raw = String((data && data.verdict) || '').trim().toUpperCase().replace(/\s+/g, '_');
+    if (VERDICT_META[raw]) return { key: raw, ...VERDICT_META[raw] };
+    const risk = String(data && data.screening_risk || 'UNKNOWN').toUpperCase();
+    const tamper = String(data && data.tampering && data.tampering.prediction || '').toUpperCase();
+    const identity = String(data && data.face_match && (data.face_match.prediction || data.face_match.decision) || '').toUpperCase();
+    const deepfake = String(data && data.deepfake && data.deepfake.prediction || '').toUpperCase();
+    const validation = String(data && data.validation && data.validation.status || '').toUpperCase();
+    let key = 'UNKNOWN';
+    if (
+      risk === 'HIGH' ||
+      tamper === 'TAMPERED' ||
+      identity === 'MISMATCH' ||
+      identity === 'IMPERSONATION' ||
+      deepfake === 'SUSPICIOUS' ||
+      validation === 'FAIL'
+    ) {
+      key = 'FLAGGED';
+    }
+    return { key, ...VERDICT_META[key] };
+  };
+
+  const signalCardsHtml = (data) => {
+    const upper = (value) => String(value || '').trim().toUpperCase();
+    const breakdown = data.evidence_breakdown || {};
+    const cards = [];
+
+    const ocr = data.ocr || {};
+    const ocrStatus = String(ocr.status || '').toLowerCase();
+    const fieldCount = ocr.fields && typeof ocr.fields === 'object' ? Object.keys(ocr.fields).length : 0;
+    const ocrOk = ocrStatus === 'ok';
+    cards.push({
+      title: 'Document text (OCR)',
+      tone: ocrOk ? (ocr.average_confidence !== null && ocr.average_confidence !== undefined && Number(ocr.average_confidence) < 0.6 ? 'review' : 'clear') : (ocrStatus === 'no_text_detected' ? 'unknown' : 'unavailable'),
+      badge: ocrOk ? (fieldCount ? 'TEXT EXTRACTED' : 'TEXT FOUND') : (ocrStatus === 'no_text_detected' ? 'NO TEXT' : 'UNAVAILABLE'),
+      summary: ocrOk
+        ? `${fieldCount} field(s) read from the document${ocr.average_confidence !== null && ocr.average_confidence !== undefined ? ` · mean token confidence ${formatPercent(ocr.average_confidence)}` : ''}`
+        : (ocr.warning || 'OCR did not run on this image.'),
+      detail: ocrOk
+        ? [ocr.engine ? `Engine: ${ocr.engine}` : null, ocr.orientation_degrees ? `Auto-rotated ${ocr.orientation_degrees}°` : null, ocr.low_light_enhanced ? 'Low-light retry used' : null].filter(Boolean).join(' · ')
+        : null,
+      limits: 'OCR can misread characters. Confidence is an OCR score, not proof that a value is correct.',
+    });
+
+    const tampering = data.tampering || {};
+    const tamperPred = upper(tampering.prediction);
+    const regions = Array.isArray(tampering.suspicious_regions) ? tampering.suspicious_regions : [];
+    const indicators = tampering.indicators || {};
+    const metadata = tampering.metadata || {};
+    const metadataFlags = Array.isArray(metadata.flags) ? metadata.flags : [];
+    let tamperTone = 'unknown';
+    let tamperBadge = tamperPred || 'UNKNOWN';
+    if (tamperPred === 'TAMPERED') { tamperTone = 'flagged'; tamperBadge = 'FLAGGED'; }
+    else if (tamperPred === 'REAL') { tamperTone = 'clear'; tamperBadge = 'NO ANOMALY'; }
+    else if (tamperPred.includes('UNAVAILABLE')) { tamperTone = 'unavailable'; tamperBadge = 'MODEL UNAVAILABLE'; }
+    cards.push({
+      title: 'Document image tampering',
+      tone: tamperTone,
+      badge: tamperBadge,
+      summary: tamperPred === 'TAMPERED'
+        ? `${regions.length} suspicious region(s) highlighted on the evidence image`
+        : (tamperPred === 'REAL' ? 'No strong compression or tone patch cue found' : (tampering.note || 'Tampering analysis did not complete.')),
+      detail: [
+        tampering.mode ? `Method: ${tampering.mode}` : null,
+        indicators.tone_anomalies !== undefined ? `Tone anomalies: ${indicators.tone_anomalies}` : null,
+        metadataFlags.length ? `Metadata flags: ${metadataFlags.join(', ').replace(/_/g, ' ')}` : null,
+      ].filter(Boolean).join(' · ') || null,
+      limits: breakdown.tampering?.limitations || 'Compression and background-tone cues are heuristics, not proof of manipulation.',
+    });
+
+    const face = data.face_match;
+    if (!face) {
+      cards.push({
+        title: 'Face identity comparison',
+        tone: 'neutral',
+        badge: 'NOT REQUESTED',
+        summary: 'No reference face was supplied, or this scan mode skips identity matching.',
+        detail: null,
+        limits: 'A single photograph cannot verify identity. A 1:1 comparison needs two images and human review.',
+      });
+    } else {
+      const facePred = upper(face.prediction || face.decision);
+      const faceStatus = upper(face.status);
+      let faceTone = 'unknown';
+      let faceBadge = facePred || faceStatus || 'UNKNOWN';
+      if (facePred === 'MATCH') { faceTone = 'clear'; faceBadge = 'MATCH'; }
+      else if (facePred === 'MISMATCH' || facePred === 'IMPERSONATION') { faceTone = 'flagged'; faceBadge = 'MISMATCH'; }
+      else if (faceStatus === 'MODEL_UNAVAILABLE' || facePred === 'MODEL UNAVAILABLE') { faceTone = 'unavailable'; faceBadge = 'MODEL UNAVAILABLE'; }
+      else if (faceStatus === 'NO_FACE_DETECTED' || faceStatus === 'MULTIPLE_FACES_DETECTED') { faceTone = 'unknown'; faceBadge = faceStatus.replace(/_/g, ' '); }
+      else if (faceStatus === 'LOW_QUALITY_FACE') { faceTone = 'unknown'; faceBadge = 'LOW QUALITY FACE'; }
+      const cosine = Number(face.cosine_similarity);
+      cards.push({
+        title: 'Face identity comparison',
+        tone: faceTone,
+        badge: faceBadge,
+        summary: face.explanation || face.note || 'Face comparison result.',
+        detail: Number.isFinite(cosine)
+          ? `Similarity score ${cosine.toFixed(3)} · threshold ${Number(face.classification_threshold || 0).toFixed(2)} · document faces ${face.document_face_count ?? '—'} · reference faces ${face.selfie_face_count ?? '—'}`
+          : (face.note || null),
+        limits: `Similarity is not proof of identity. ${face.model_version ? `Model: ${face.model_version}.` : ''}`,
+      });
+    }
+
+    const deepfake = data.deepfake || {};
+    const dfPred = upper(deepfake.prediction);
+    const dfStatus = upper(deepfake.status);
+    let dfTone = 'unknown';
+    let dfBadge = dfPred || dfStatus || 'NOT CHECKED';
+    if (dfStatus === 'NOT_CHECKED' || dfPred === 'NOT CHECKED') { dfTone = 'neutral'; dfBadge = 'NOT REQUESTED'; }
+    else if (dfPred === 'CLEAR' || dfPred === 'REAL' || dfPred === 'REAL-LIKE') { dfTone = 'clear'; }
+    else if (dfPred.includes('SUSPICIOUS') || dfPred.includes('MANIPULATED') || dfPred.includes('DEEPFAKE') || dfPred.includes('SYNTHETIC')) { dfTone = 'flagged'; dfBadge = 'FLAGGED'; }
+    else if (dfPred === 'MODEL UNAVAILABLE' || dfStatus === 'FACE_DETECTOR_ERROR' || dfStatus === 'MODEL_UNAVAILABLE' || dfStatus === 'INVALID_IMAGE') { dfTone = 'unavailable'; dfBadge = 'MODEL UNAVAILABLE'; }
+    else if (dfStatus === 'NO_FACE_DETECTED' || dfPred === 'NO FACE DETECTED') { dfTone = 'unknown'; dfBadge = 'NO FACE DETECTED'; }
+    cards.push({
+      title: 'Face manipulation (deepfake)',
+      tone: dfTone,
+      badge: dfBadge,
+      summary: deepfake.note || (dfTone === 'unavailable' ? 'No deepfake model is installed. This is not a deepfake finding and not a pass.' : (dfPred || 'No face-authenticity result was returned.')),
+      detail: deepfake.face_count !== undefined && deepfake.face_count !== null ? `Faces in analysed image: ${deepfake.face_count}` : null,
+      limits: 'Face manipulation is a different problem from document tampering. No verdict is made without a working model.',
+    });
+
+    const validation = data.validation || {};
+    const valStatus = upper(validation.status);
+    const checks = Array.isArray(validation.checks) ? validation.checks : [];
+    const valCounts = (status) => checks.filter((check) => upper(check.status) === status).length;
+    cards.push({
+      title: 'Field and MRZ validation',
+      tone: valStatus === 'FAIL' ? 'flagged' : (valStatus === 'PASS' ? 'clear' : (valStatus ? 'review' : 'unavailable')),
+      badge: valStatus === 'FAIL' ? 'FLAGGED' : (valStatus === 'PASS' ? 'CLEAR' : (valStatus === 'WARNING' ? 'REVIEW' : 'UNAVAILABLE')),
+      summary: checks.length
+        ? `${valCounts('PASS')} passed · ${valCounts('WARNING')} warning · ${valCounts('FAIL')} failed rule(s)`
+        : (validation.reasons?.[0] || 'No rule results were returned.'),
+      detail: Array.isArray(validation.reasons) && validation.reasons.length ? validation.reasons.slice(0, 2).join(' ') : null,
+      limits: breakdown.validation?.limitations || 'Rule checks test extracted values and MRZ consistency. OCR misreads can cause false warnings.',
+    });
+
+    return cards.map((card) => `
+      <article class="signal-card signal-${esc(card.tone)}">
+        <div class="signal-card-head">
+          <span class="signal-card-title">${esc(card.title)}</span>
+          <span class="signal-outcome outcome-${esc(card.tone)}">${esc(card.badge)}</span>
+        </div>
+        <p class="signal-card-summary">${esc(card.summary)}</p>
+        ${card.detail ? `<p class="signal-card-detail">${esc(card.detail)}</p>` : ''}
+        <p class="signal-card-limits">${esc(card.limits)}</p>
+      </article>
+    `).join('');
+  };
+
   const reportSectionHtml = (data) => {
     const riskLevel = String(data.screening_risk || 'UNKNOWN').toUpperCase();
     const risk = data.risk_assessment || {};
     const scanMode = SCAN_MODES[normalizeScanMode(data.scan_mode)] || SCAN_MODES.full;
+    const reportVerdict = resolveVerdict(data);
     return `
       <section class="panel report-panel" id="report-panel" aria-labelledby="report-title" tabindex="-1">
         <div class="section-head">
@@ -1564,6 +1775,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <div class="report-row"><span>Timestamp</span><span>${esc(data.created_at ? formatTimestamp(data.created_at) : 'Stored with the result')}</span></div>
             <div class="report-row"><span>Runtime mode</span><span>${esc(defaultText(data.mode, 'Unknown'))}</span></div>
             <div class="report-row"><span>Scan mode</span><span>${esc(scanMode.label)}</span></div>
+            <div class="report-row"><span>Outcome</span><span><strong>${esc(reportVerdict.label)}</strong></span></div>
             <div class="report-row"><span>Risk</span><span>${riskBadgeHtml(riskLevel)} ${esc(data.risk_score ?? 0)}/100</span></div>
             <div class="report-row"><span>Manual review</span><span>${data.requires_manual_review === true ? 'Required' : (data.requires_manual_review === false ? 'Not flagged' : 'Not reported')}</span></div>
             <div class="report-row broad"><span>Recommended action</span><strong>${esc(data.recommended_action || data.evidence_breakdown?.recommended_action || 'Manual investigator review is recommended.')}</strong></div>
@@ -1629,21 +1841,30 @@ document.addEventListener('DOMContentLoaded', () => {
             </div>
           </div>
 
-          <div class="result-banner risk-${esc(riskLevel.toLowerCase())}">
-            <div class="banner-main">
-              <div class="banner-badges">
+          ${(() => { const verdict = resolveVerdict(data); return `
+          <div class="verdict-banner verdict-${esc(verdict.key.toLowerCase())}">
+            <div class="verdict-badge">
+              <span class="verdict-dot" aria-hidden="true"></span>
+              <span>${esc(verdict.label)}</span>
+            </div>
+            <div class="verdict-copy">
+              <p class="verdict-headline">${esc(verdict.headline)}</p>
+              <p class="verdict-description">${esc(data.verdict_explanation || verdict.description)}</p>
+              <div class="verdict-meta">
                 ${riskBadgeHtml(riskLevel)}
                 <span class="mode-tag">${esc(defaultText(data.mode, 'Unknown'))} mode</span>
                 <span class="mode-tag">${esc(scanMode.label)}</span>
+                <span class="mode-tag">${data.requires_manual_review === true ? 'Manual review required' : (data.requires_manual_review === false ? 'Manual review not flagged' : 'Manual review not reported')}</span>
               </div>
-              <div class="banner-title">${esc(riskLevel)} screening risk</div>
-              <div class="banner-subtext">${esc(data.requires_manual_review === true ? 'Manual review is required.' : (data.requires_manual_review === false ? 'Automated checks did not flag manual review, but human review remains appropriate.' : 'Manual-review status was not reported.'))}</div>
             </div>
-            <div class="banner-score-wrap">
+            <div class="verdict-score">
               <div class="score-value">${esc(riskScore)}<span>/100</span></div>
-              <div class="score-caption">engineering screening score</div>
+              <div class="score-caption">screening risk score</div>
+              <div class="score-level">${esc(riskLevel)} risk</div>
             </div>
           </div>
+          <p class="verdict-legend">VERIFIED means all requested checks completed with no anomaly. FLAGGED means a check found suspicious evidence. UNKNOWN means a requested check did not complete. MODEL UNAVAILABLE means the requested models did not run. None of these is a legal authenticity verdict.</p>
+          <div class="signal-grid" aria-label="Check summary">${signalCardsHtml(data)}</div>`; })()}
 
           ${historyNote}
           ${faceQualityNotice}

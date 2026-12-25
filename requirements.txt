@@ -3,10 +3,19 @@ uvicorn[standard]>=0.30,<1.0
 python-multipart>=0.0.9
 pydantic>=2.7,<3.0
 pillow>=10.0
-numpy>=1.26
+numpy>=1.26,<3.0
 opencv-python-headless>=4.9,<5.0
 matplotlib>=3.8
 joblib>=1.3.2
+# Lightweight CPU OCR (PP-OCR ONNX models bundled in the wheel). It works on
+# Render's 512 MB free instance and needs no system packages.
+rapidocr-onnxruntime>=1.3.24,<2.0
+onnxruntime>=1.16,<2.0
+# Local placeholder distribution: rapidocr-onnxruntime declares a dependency on
+# opencv-python, but the server uses opencv-python-headless (no GUI libs). The
+# placeholder satisfies that dependency so the non-headless wheel is not
+# installed next to it.
+./vendor/opencv_python_stub
 # Test dependency for FastAPI's current TestClient
 httpx2>=2.12
 pytest>=8.0

@@ -166,6 +166,8 @@ def build_report(
         "runtime_mode": result.get("mode"),
         "scan_mode": result.get("scan_mode") or "full",
         "risk_assessment": {
+            "verdict": result.get("verdict"),
+            "verdict_explanation": result.get("verdict_explanation"),
             "level": result.get("screening_risk"),
             "score": result.get("risk_score"),
             "score_type": "engineering_screening_score",
