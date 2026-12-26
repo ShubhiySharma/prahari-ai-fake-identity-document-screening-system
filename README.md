@@ -101,6 +101,8 @@ On Docker Desktop for Windows and macOS, bind-mount permissions are usually tran
 
 ## API
 
+See the [API guide](docs/api-guide.md) for copy-pasteable curl examples.
+
 | Method | Endpoint | Purpose |
 |---|---|---|
 | GET | `/api/health` | Service state and operating mode |
