@@ -97,15 +97,17 @@ def extract_fields(image_path: str) -> dict[str, Any]:
             found = re.search(pat, joined, re.I) or re.search(pat, one_line, re.I)
             if found:
                 val = found.group(1).strip() if found.groups() else found.group(0).strip()
-                # Find matching confidence from boxes
-                matched_conf = 0.85
+                # Find matching confidence from boxes; never invent a fallback score.
+                matched_conf: float | None = None
                 for b in boxes:
                     if val.lower() in b["text"].lower():
-                        matched_conf = b["confidence"]
+                        raw_conf = b.get("confidence")
+                        if raw_conf is not None:
+                            matched_conf = round(float(raw_conf), 2)
                         break
                 fields[key] = {
                     "value": val,
-                    "confidence": round(float(matched_conf), 2),
+                    "confidence": matched_conf,
                 }
                 break
 

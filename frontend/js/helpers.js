@@ -546,7 +546,9 @@
         explanation = 'Text may have been detected, but none of the expected field patterns were extracted.';
       } else {
         const confidences = fieldEntries
-          .map(([, field]) => Number(field && field.confidence))
+          .map(([, field]) => field && field.confidence)
+          .filter((value) => value !== null && value !== undefined && value !== '')
+          .map((value) => Number(value))
           .filter((value) => Number.isFinite(value));
         const averageConfidence = confidences.length
           ? confidences.reduce((sum, value) => sum + value, 0) / confidences.length
@@ -556,16 +558,26 @@
           explanation = `OCR extracted fields with a low average confidence of ${formatPercent(averageConfidence)}. Verify every value against the document.`;
         } else if (averageConfidence !== null) {
           explanation = `OCR extracted ${fieldEntries.length} field(s) with an average confidence of ${formatPercent(averageConfidence)}. Confidence is an OCR score, not proof the value is correct.`;
+        } else {
+          explanation = `OCR extracted ${fieldEntries.length} field(s), but per-field OCR confidence scores were unavailable. Verify every value against the document.`;
         }
       }
-      const items = fieldEntries.map(([key, field]) => ({
-        label: humanizeKey(key),
-        value: defaultText(field && field.value, '—'),
-        mono: true,
-        detail: field && field.confidence !== undefined
-          ? `OCR confidence ${formatPercent(field.confidence)}`
-          : null,
-      }));
+      const items = fieldEntries.map(([key, field]) => {
+        const hasConfidence =
+          field &&
+          field.confidence !== null &&
+          field.confidence !== undefined &&
+          field.confidence !== '' &&
+          Number.isFinite(Number(field.confidence));
+        return {
+          label: humanizeKey(key),
+          value: defaultText(field && field.value, '—'),
+          mono: true,
+          detail: hasConfidence
+            ? `OCR confidence ${formatPercent(Number(field.confidence))}`
+            : 'OCR confidence unavailable',
+        };
+      });
       if (ocr.raw_text) {
         items.push({
           label: 'OCR text excerpt',

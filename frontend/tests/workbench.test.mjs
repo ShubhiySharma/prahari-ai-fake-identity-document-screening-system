@@ -410,3 +410,23 @@ test('demo scenario assets exist for both static and FastAPI serving', () => {
   }
   assert.equal(APP_JS.includes('/demo/v2_scenarios/'), false);
 });
+
+test('deriveEvidence ignores null OCR confidence values without fabricating 0% (#41)', () => {
+  const mixed = fullResult();
+  mixed.ocr.fields = {
+    name: { value: 'SYNTHETIC SPECIMEN', confidence: 0.9 },
+    id_number: { value: 'SPEC-1234', confidence: null },
+  };
+  const mixedOcr = deriveEvidence(mixed).find((section) => section.id === 'ocr');
+  assert.ok(mixedOcr.explanation.includes('90.0%'));
+  assert.equal(mixedOcr.items.find((item) => item.label === 'Id Number').detail, 'OCR confidence unavailable');
+
+  const allNull = fullResult();
+  allNull.ocr.fields = {
+    name: { value: 'SYNTHETIC SPECIMEN', confidence: null },
+  };
+  const nullOcr = deriveEvidence(allNull).find((section) => section.id === 'ocr');
+  assert.equal(nullOcr.status, 'PASS');
+  assert.ok(nullOcr.explanation.includes('unavailable'));
+  assert.equal(nullOcr.explanation.includes('NaN'), false);
+});
