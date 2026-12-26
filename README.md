@@ -101,6 +101,8 @@ On Docker Desktop for Windows and macOS, bind-mount permissions are usually tran
 
 ## API
 
+See the [API guide](docs/api-guide.md) for copy-pasteable curl examples.
+
 | Method | Endpoint | Purpose |
 |---|---|---|
 | GET | `/api/health` | Service state and operating mode |
@@ -194,6 +196,12 @@ Uploads are streamed to disk in chunks and stopped as soon as the byte limit (de
 Set `API_KEY` in the environment to require a caller credential on protected `/api/*` routes. When `API_KEY` is unset or blank, the local demo behaviour is unchanged. When it is set, send `X-API-Key: <key>` on requests to `/api/analyze`, `/api/ocr`, `/api/tampering`, `/api/deepfake`, `/api/face-match`, `/api/v2/verify-identity`, `/api/train/evaluate`, `/api/result/{id}`, `/api/audit/runs`, `/api/report/{id}`, `/api/files/{filename}` and `/api/upload/{filename}`. A missing or wrong key returns HTTP 401 with the message `Invalid or missing API key.`. Comparisons are constant-time, and the key is never logged, echoed in responses, or written to stored results. Operational routes `/`, `/static/*`, `/demo/*`, `/api/health`, `/docs`, `/redoc` and `/openapi.json` stay reachable without a key. Swagger UI shows the `X-API-Key` header control for protected routes.
 
 The dashboard sends the header when `window.PRAHARI_API_KEY` is set to a non-empty string before `frontend/js/app.js` loads. This is only a lightweight deployment gate: a key embedded in browser JavaScript is visible to every browser user. It is not user authentication or authorization. Production deployments need a server-side auth layer and must never commit a real key.
+
+## Realistic demo specimens
+
+The workbench demo cards are realistic synthetic FantasyID card images (`datasets/demo/fantasyid_*.jpg`, copied to `frontend/demo/`). They replace the older cartoon-style samples in the scenario list. FantasyID is a public CC BY 4.0 / CC0 research dataset with fictional personal data and realistic layouts and portraits; see `datasets/demo/ATTRIBUTION.md` for the exact rows, source links and changes. The legacy `demo_*.png` files stay as fixtures for existing tests.
+
+The OCR field parser accepts common realistic label and date forms (for example `Date of Birth` followed by `15 Jan 1983`, or bilingual labels where the Latin value is on a later line). Identity comparison can select the largest dominant portrait when a document also shows a small ghost portrait; reference/selfie images must still contain exactly one face. These are real pipeline changes, not demo-only shortcuts. Tampering detection is still the ELA/tone heuristic and does not detect realistic printed face swaps or inpainting; the deepfake model remains unavailable on the free backend. A manipulated card is therefore flagged only when a mismatching reference face or a field/date inconsistency is found.
 
 ## Limitations and next steps
 

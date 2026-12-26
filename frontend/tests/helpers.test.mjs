@@ -11,7 +11,10 @@ const {
   mimeForFile,
   esc,
   formatPercent,
-  defaultText
+  defaultText,
+  createIdempotencyKey,
+  pollDelayMs,
+  jobStageStates
 } = helpers;
 
 const makeFile = (name, type, size = 1024) => ({ name, type, size });
@@ -149,6 +152,51 @@ test('formatPercent formats fractions with the requested precision', () => {
   assert.equal(formatPercent(0.5, 0), '50%');
   assert.equal(formatPercent(0.1234, 2), '12.34%');
   assert.equal(formatPercent('0.25'), '25.0%');
+});
+
+test('createIdempotencyKey returns a header-safe non-empty key', () => {
+  const first = createIdempotencyKey();
+  const second = createIdempotencyKey();
+  assert.match(first, /^[A-Za-z0-9_.:-]{1,128}$/);
+  assert.match(second, /^[A-Za-z0-9_.:-]{1,128}$/);
+  assert.notEqual(first, second);
+});
+
+test('pollDelayMs backs off and caps at ten seconds', () => {
+  assert.equal(pollDelayMs(0), 1500);
+  assert.equal(pollDelayMs(1), 3000);
+  assert.equal(pollDelayMs(2), 6000);
+  assert.equal(pollDelayMs(3), 10000);
+  assert.equal(pollDelayMs(99), 10000);
+});
+
+test('jobStageStates reports queued, active, done, failed and cancelled states', () => {
+  const stages = [
+    { key: 'queued', label: 'Queued' },
+    { key: 'ocr', label: 'Running OCR' },
+    { key: 'tampering', label: 'Checking tampering cues' },
+  ];
+  const queued = jobStageStates({ status: 'queued', stage: 'queued', stages });
+  assert.equal(queued[0].state, 'active');
+  assert.equal(queued[0].statusLabel, 'Queued');
+  assert.equal(queued[1].state, 'pending');
+
+  const running = jobStageStates({ status: 'running', stage: 'ocr', stages });
+  assert.equal(running[0].state, 'done');
+  assert.equal(running[1].state, 'active');
+  assert.equal(running[1].statusLabel, 'In progress');
+
+  const completed = jobStageStates({ status: 'completed', stage: 'completed', stages });
+  assert.ok(completed.every((stage) => stage.state === 'done'));
+
+  const failed = jobStageStates({ status: 'failed', stage: 'failed', stage_index: 1, stages });
+  assert.equal(failed[0].state, 'done');
+  assert.equal(failed[1].state, 'failed');
+  assert.equal(failed[1].statusLabel, 'Failed');
+
+  const cancelling = jobStageStates({ status: 'cancelling', stage: 'ocr', stages });
+  assert.equal(cancelling[1].state, 'cancelling');
+  assert.equal(cancelling[1].statusLabel, 'Stopping');
 });
 
 test('defaultText falls back only for null, undefined, or an empty string', () => {

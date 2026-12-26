@@ -16,6 +16,7 @@ const FORWARD_REQUEST_HEADERS = [
   "if-modified-since",
   "if-none-match",
   "range",
+  "idempotency-key",
 ];
 
 const DROP_RESPONSE_HEADERS = [

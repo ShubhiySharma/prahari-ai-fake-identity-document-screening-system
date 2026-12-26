@@ -3,8 +3,14 @@ from datetime import datetime
 import re
 
 
+def _normalise_date_text(value: str) -> str:
+    clean = value.strip().replace(".", "-").replace("/", "-")
+    clean = re.sub(r"\s+", "-", clean)
+    return re.sub(r"-+", "-", clean)
+
+
 def _parse_date(date_str: str) -> bool:
-    clean = date_str.strip().replace(".", "-").replace("/", "-")
+    clean = _normalise_date_text(date_str)
     formats = ["%Y-%m-%d", "%d-%m-%Y", "%m-%d-%Y", "%Y-%m", "%d-%b-%Y", "%d-%B-%Y"]
     for fmt in formats:
         try:
@@ -12,12 +18,12 @@ def _parse_date(date_str: str) -> bool:
             return parsed <= datetime.now()
         except ValueError:
             continue
-    return True  # If non-standard string format, don't fail outright
+    return False  # An unreadable date must be reviewed, not silently accepted.
 
 
 def _mrz_date(value: str) -> str | None:
     """Convert a visual date to MRZ YYMMDD form when it parses."""
-    clean = value.strip().replace(".", "-").replace("/", "-")
+    clean = _normalise_date_text(value)
     for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%m-%d-%Y", "%d-%b-%Y", "%d-%B-%Y"):
         try:
             return datetime.strptime(clean, fmt).strftime("%y%m%d")
@@ -120,6 +126,22 @@ def validate(ocr: dict) -> dict:
     expiry = fields.get("expiry_date", {}).get("value")
     if expiry:
         checks.append({"rule": "Expiry date extracted", "status": "PASS"})
+
+    average_conf = ocr.get("average_confidence")
+    if isinstance(average_conf, (int, float)):
+        if average_conf < 0.60:
+            checks.append({
+                "rule": "OCR text confidence",
+                "status": "WARNING",
+                "note": f"Low mean OCR token confidence ({average_conf:.2f}). Verify every field manually.",
+            })
+            reasons.append("OCR text confidence is low; verify extracted fields against the original document.")
+        else:
+            checks.append({
+                "rule": "OCR text confidence",
+                "status": "PASS",
+                "note": f"Mean OCR token confidence {average_conf:.2f}.",
+            })
 
     mrz_checks, mrz_reasons = _mrz_checks(ocr, fields)
     checks.extend(mrz_checks)

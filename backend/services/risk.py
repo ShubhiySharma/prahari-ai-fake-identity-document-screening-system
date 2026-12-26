@@ -30,6 +30,8 @@ POINTS_DEEPFAKE_SUSPICIOUS = 20
 POINTS_VALIDATION_FAIL = 42
 POINTS_VALIDATION_WARNING = 5
 POINTS_MULTIPLE_FACES = 15
+POINTS_METADATA_FLAG = 5
+MAX_METADATA_POINTS = 10
 
 # TAMPERED + MATCH: HIGH if the classifier probability is at least this,
 # otherwise MEDIUM. Used only when the caller supplied a probability.
@@ -292,6 +294,72 @@ def _decision_from_signals(
     return "UNKNOWN", "unhandled_combination", True
 
 
+def _verdict_for(
+    tamper_status: str,
+    identity_status: str,
+    deepfake_status: str,
+    validation_status: str,
+    risk_level: str,
+) -> tuple[str, str]:
+    """Return a plain outcome label derived only from completed checks.
+
+    VERIFIED means every requested check completed and none found an anomaly.
+    A missing or unavailable check can never produce VERIFIED.
+    """
+    flagged = (
+        tamper_status == "TAMPERED"
+        or identity_status == "MISMATCH"
+        or deepfake_status == "SUSPICIOUS"
+        or validation_status == "FAIL"
+        or risk_level == "HIGH"
+    )
+    if flagged:
+        return (
+            "FLAGGED",
+            "One or more completed checks found suspicious evidence or a failed rule. Review the reasons and evidence, then escalate for manual investigation.",
+        )
+
+    tamper_unavailable = tamper_status == "MODEL_UNAVAILABLE"
+    identity_unavailable = identity_status in {"MODEL_UNAVAILABLE", "LOW_QUALITY_FACE"}
+    deepfake_unavailable = deepfake_status == "MODEL_UNAVAILABLE"
+
+    if tamper_unavailable and identity_unavailable and deepfake_unavailable:
+        return (
+            "MODEL_UNAVAILABLE",
+            "The requested verification models were unavailable. No check was treated as a pass. Manual review is required.",
+        )
+
+    incomplete = (
+        tamper_unavailable
+        or identity_unavailable
+        or deepfake_unavailable
+        or validation_status == "WARNING"
+        or risk_level == "UNKNOWN"
+    )
+    if incomplete:
+        return (
+            "UNKNOWN",
+            "At least one requested check did not complete or returned a warning, so the result is inconclusive. Unavailable checks are not passes. Manual review is required.",
+        )
+
+    if (
+        risk_level == "LOW"
+        and tamper_status == "REAL"
+        and validation_status == "PASS"
+        and identity_status in {"MATCH", "NOT_CHECKED"}
+        and deepfake_status in {"CLEAR", "NOT_CHECKED"}
+    ):
+        return (
+            "VERIFIED",
+            "All requested checks completed and no anomaly was found by the available checks. This is a screening outcome, not a legal guarantee of authenticity.",
+        )
+
+    return (
+        "UNKNOWN",
+        "The available checks did not give a complete result. Manual review is required.",
+    )
+
+
 def _reasons_for(
     tampering: str,
     identity: str,
@@ -435,6 +503,19 @@ def assess_risk(
     validation_points, validation_reasons = _validation_points(validation)
     points += validation_points
 
+    metadata_payload = tamper_payload.get("metadata")
+    metadata_flags: list[str] = []
+    if isinstance(metadata_payload, Mapping):
+        raw_flags = metadata_payload.get("flags")
+        if isinstance(raw_flags, (list, tuple)):
+            metadata_flags = [str(flag) for flag in raw_flags if flag]
+    metadata_points = min(MAX_METADATA_POINTS, len(metadata_flags) * POINTS_METADATA_FLAG)
+    points += metadata_points
+    for flag in metadata_flags:
+        validation_reasons.append(
+            f"Image metadata flag: {flag.replace('_', ' ')}. This is a weak screening cue, not proof of manipulation."
+        )
+
     if deepfake_payload.get("face_count") is not None and int(deepfake_payload.get("face_count") or 0) > 1:
         points += POINTS_MULTIPLE_FACES
         validation_reasons.append(
@@ -527,7 +608,16 @@ def assess_risk(
         "tamper_probability": tamper_probability,
         "match_probability": match_probability,
         "deepfake_manipulation_probability": deepfake_probability,
+        "metadata_flags": metadata_flags,
     }
+
+    verdict, verdict_explanation = _verdict_for(
+        tamper_status,
+        identity_status,
+        deepfake_status,
+        validation_status,
+        risk_level,
+    )
 
     summary_explanation, recommended_action = explain_overall_risk(
         risk_level, risk_score, signals_dict
@@ -548,6 +638,15 @@ def assess_risk(
             "max_points": POINTS_IDENTITY_MISMATCH,
             "probability": match_probability,
             "cosine_similarity": _optional_float(identity_payload, "cosine_similarity"),
+            "confidence_label": (
+                "SIMILARITY SCORE"
+                if _optional_float(identity_payload, "cosine_similarity") is not None
+                else ("NOT AVAILABLE" if identity_status in {"MODEL_UNAVAILABLE", "NOT_CHECKED"} else "ENGINE OUTPUT")
+            ),
+            "limitations": (
+                "Face similarity is a screening cue from a 1:1 comparison model. "
+                "It is not proof of identity and not legal proof of impersonation."
+            ),
             "explanation": id_expl,
         },
         "tampering": {
@@ -555,6 +654,13 @@ def assess_risk(
             "contribution_points": tamper_contrib,
             "max_points": POINTS_TAMPERED,
             "probability": tamper_probability,
+            "confidence_label": "HEURISTIC" if tamper_status != "MODEL_UNAVAILABLE" else "NOT AVAILABLE",
+            "limitations": (
+                "Document-image tampering uses an ELA-style compression heuristic, "
+                "not a trained model. Re-saving and scan noise can cause similar cues."
+            ),
+            "metadata_flags": metadata_flags,
+            "contribution_points_total": tamper_contrib + metadata_points,
             "explanation": tamper_expl,
         },
         "deepfake": {
@@ -562,6 +668,14 @@ def assess_risk(
             "contribution_points": deepfake_contrib,
             "max_points": POINTS_DEEPFAKE_SUSPICIOUS,
             "probability": deepfake_probability,
+            "confidence_label": (
+                "MODEL OUTPUT" if deepfake_status in {"CLEAR", "SUSPICIOUS"}
+                else ("NOT REQUESTED" if deepfake_status == "NOT_CHECKED" else "NOT AVAILABLE")
+            ),
+            "limitations": (
+                "Face manipulation and deepfake detection is a separate problem from "
+                "document tampering. No verdict is made when the model is unavailable."
+            ),
             "explanation": deepfake_expl,
         },
         "validation": {
@@ -571,6 +685,11 @@ def assess_risk(
             "passed_rules": passed_checks,
             "failed_rules": failed_checks,
             "warning_rules": warning_checks,
+            "confidence_label": "RULE-BASED",
+            "limitations": (
+                "Validation checks test extracted OCR values and MRZ consistency. "
+                "OCR misreads can cause false warnings."
+            ),
             "explanation": validation_expl,
         },
         "summary_explanation": summary_explanation,
@@ -580,6 +699,8 @@ def assess_risk(
     result: dict[str, Any] = {
         "risk_level": risk_level,
         "risk_score": risk_score,
+        "verdict": verdict,
+        "verdict_explanation": verdict_explanation,
         "reasons": reasons,
         "signals": signals_dict,
         "evidence_breakdown": evidence_breakdown,

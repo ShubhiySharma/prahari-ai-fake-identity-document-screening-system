@@ -11,6 +11,8 @@ async def analysis_lifespan(app):
     pool = ThreadPoolExecutor(max_workers=ANALYSIS_MAX_WORKERS)
     app.state.analysis_pool = pool
     app.state.analysis_slots = asyncio.Semaphore(ANALYSIS_MAX_WORKERS)
+    app.state.submission_lock = asyncio.Lock()
+    app.state.job_tasks = set()
     try:
         yield
     finally:

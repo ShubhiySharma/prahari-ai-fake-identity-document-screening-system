@@ -81,6 +81,32 @@ test("Pages proxy streams POST bodies without embedding the key in the browser",
   }
 });
 
+test("Pages proxy forwards the idempotency key header", async () => {
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    calls.push({ input, init });
+    return new Response("{}", { status: 202, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const request = new Request("https://site.pages.dev/api/screening/jobs", {
+      method: "POST",
+      headers: {
+        "content-type": "multipart/form-data; boundary=abc",
+        "idempotency-key": "key-123",
+        "x-api-key": "client-value",
+      },
+      body: "payload",
+    });
+    const response = await onRequest({ request, env: makeEnv() });
+    assert.equal(response.status, 202);
+    assert.equal(calls[0].init.headers.get("idempotency-key"), "key-123");
+    assert.equal(calls[0].init.headers.get("x-api-key"), "secret-key");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("Pages proxy returns 502 without leaking backend errors", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => {

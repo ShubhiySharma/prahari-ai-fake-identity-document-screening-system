@@ -23,6 +23,9 @@ uploads/*
 results/*
 !results/.gitkeep
 
+jobs/*
+!jobs/.gitkeep
+
 reports/*
 !reports/.gitkeep
 

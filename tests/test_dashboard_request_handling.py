@@ -60,6 +60,20 @@ def test_submit_cannot_double_fire_and_is_restored():
     assert "loading.hidden = true" in finally_block
 
 
+def test_screening_uses_async_job_flow_and_recovery():
+    assert "/api/screening/jobs" in APP_JS
+    assert "Idempotency-Key" in APP_JS
+    assert "/result" in APP_JS
+    assert "/cancel" in APP_JS
+    assert "jobStageStates" in APP_JS
+    assert "pollDelayMs" in APP_JS
+    assert "localStorage" in APP_JS
+    assert "retry-screening-btn" in APP_JS
+    assert "retryPollBtn" in APP_JS
+    assert 'id="retry-poll-btn"' in INDEX
+    assert "data-state" in APP_JS
+
+
 def test_inline_message_area_exists_with_styles():
     assert 'id="form-message"' in INDEX
     assert 'role="alert"' in INDEX
