@@ -1,6 +1,8 @@
 from __future__ import annotations
+import asyncio
 import json
 import logging
+import re
 import shutil
 import threading
 from datetime import datetime, timezone
@@ -9,7 +11,7 @@ from backend.core.executor import analysis_lifespan, run_analysis
 import uuid
 from pathlib import Path
 import cv2
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from PIL import Image, UnidentifiedImageError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.requests import Request
@@ -18,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from backend.core.config import (
     CORS_ORIGINS,
     FRONTEND,
+    JOBS,
     MAX_IMAGE_DIMENSION,
     MAX_IMAGE_PIXELS,
     MAX_UPLOAD_BYTES,
@@ -32,14 +35,19 @@ from backend.core.auth import require_api_key
 
 logger = logging.getLogger(__name__)
 from backend.schemas.audit import AuditRunsResponse
-from backend.schemas.results import AnalysisResponse
+from backend.schemas.results import AnalysisResponse, ScreeningJobResponse
 from backend.services import audit_store, reports
 from backend.services.preprocessing import preprocess
 from backend.services.ocr_service import extract_fields
 from backend.services.validation import validate
 from backend.services.barcode_service import screen_barcode
-from backend.services.forensics import analyze_tampering
+from backend.services.forensics import analyze_metadata, analyze_tampering
 from backend.services.risk import assess_risk, score
+from backend.services.screening_jobs import (
+    INTERRUPTED_MESSAGE,
+    JobStore,
+    ScreeningCancelled,
+)
 
 app = FastAPI(lifespan=analysis_lifespan, title="AI-Based Fake Identity & Document Screening", version="0.1.0", description="Research/hackathon prototype. Results are screening cues, never an authenticity determination.")
 app.add_middleware(
@@ -47,7 +55,7 @@ app.add_middleware(
     allow_origins=CORS_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type", "X-API-Key"],
+    allow_headers=["Content-Type", "X-API-Key", "Idempotency-Key"],
 )
 app.mount("/static", StaticFiles(directory=str(FRONTEND)), name="static")
 # The dashboard uses root-relative /css and /js paths so the same files work on
@@ -55,6 +63,9 @@ app.mount("/static", StaticFiles(directory=str(FRONTEND)), name="static")
 app.mount("/css", StaticFiles(directory=str(FRONTEND / "css")), name="css")
 app.mount("/js", StaticFiles(directory=str(FRONTEND / "js")), name="js")
 app.mount("/demo", StaticFiles(directory=str(ROOT / "datasets" / "demo")), name="demo")
+
+job_store = JobStore(JOBS)
+_IDEMPOTENCY_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
 ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
 UPLOAD_CHUNK_SIZE = 64 * 1024
@@ -207,6 +218,225 @@ async def analyze(
     return await run_analysis(app, analyze_sync, original_path, selfie_path, scan_mode)
 
 
+def _job_payload(job: dict) -> dict:
+    keys = (
+        "job_id",
+        "status",
+        "stage",
+        "stage_label",
+        "stages",
+        "stage_index",
+        "total_stages",
+        "scan_mode",
+        "created_at",
+        "updated_at",
+        "started_at",
+        "stage_started_at",
+        "finished_at",
+        "result_id",
+        "cancel_requested",
+        "error_code",
+        "message",
+    )
+    payload = {key: job.get(key) for key in keys}
+    job_id = job["job_id"]
+    payload["status_url"] = f"/api/screening/jobs/{job_id}"
+    payload["result_url"] = f"/api/screening/jobs/{job_id}/result"
+    payload["cancel_url"] = f"/api/screening/jobs/{job_id}/cancel"
+    return payload
+
+
+def _execute_screening_job(job_id, original_path, selfie_path, scan_mode):
+    def report(stage):
+        job_store.update_stage(job_id, stage)
+
+    def cancelled():
+        return job_store.is_cancel_requested(job_id)
+
+    return analyze_sync(
+        original_path,
+        selfie_path,
+        scan_mode,
+        progress=report,
+        cancel=cancelled,
+    )
+
+
+_background_job_tasks: set = set()
+
+
+def _schedule_screening_job(job_id, original_path, selfie_path, scan_mode):
+    async def runner():
+        try:
+            result = await run_analysis(
+                app,
+                _execute_screening_job,
+                job_id,
+                original_path,
+                selfie_path,
+                scan_mode,
+            )
+        except ScreeningCancelled:
+            job_store.mark_cancelled(job_id)
+            return
+        except asyncio.CancelledError:
+            job_store.fail(job_id, "JOB_INTERRUPTED", INTERRUPTED_MESSAGE)
+            raise
+        except Exception:
+            logger.exception("Screening job %s failed", job_id)
+            job_store.fail(
+                job_id,
+                ErrorCode.INTERNAL_ERROR.value,
+                public_message(ErrorCode.INTERNAL_ERROR),
+            )
+            return
+
+        result_id = getattr(result, "id", None)
+        if not isinstance(result_id, str) and isinstance(result, dict):
+            result_id = result.get("id")
+        if not result_id:
+            job_store.fail(
+                job_id,
+                ErrorCode.INTERNAL_ERROR.value,
+                public_message(ErrorCode.INTERNAL_ERROR),
+            )
+            return
+        result_path = RESULTS / f"{Path(result_id).name}.json"
+        if not result_path.is_file():
+            job_store.fail(
+                job_id,
+                ErrorCode.INTERNAL_ERROR.value,
+                public_message(ErrorCode.INTERNAL_ERROR),
+            )
+            return
+        final_job = job_store.complete(job_id, result_id)
+        if final_job and final_job.get("status") == "cancelled":
+            result_path.unlink(missing_ok=True)
+
+    task = asyncio.create_task(runner())
+    _background_job_tasks.add(task)
+    task.add_done_callback(_background_job_tasks.discard)
+
+
+@app.post(
+    "/api/screening/jobs",
+    status_code=202,
+    response_model=ScreeningJobResponse,
+    dependencies=[Depends(require_api_key)],
+)
+async def create_screening_job(
+    document: UploadFile = File(...),
+    selfie: UploadFile | None = File(None),
+    scan_mode: Literal["quick", "full", "identity", "integrity"] = Form("full"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+):
+    if scan_mode == "identity" and selfie is None:
+        raise HTTPException(422, "Identity Verification mode requires a reference face image.")
+    key = idempotency_key.strip() if isinstance(idempotency_key, str) else None
+    if key == "":
+        key = None
+    if key is not None and not _IDEMPOTENCY_PATTERN.fullmatch(key):
+        raise HTTPException(
+            422,
+            "Idempotency-Key must be 1 to 128 characters using letters, digits, "
+            "dot, colon, underscore, or hyphen.",
+        )
+    lock = getattr(app.state, "submission_lock", None)
+    if lock is None:
+        raise HTTPException(503, "Screening service is not ready.")
+    async with lock:
+        if key:
+            existing = job_store.find_by_idempotency(key)
+            if existing is not None:
+                if existing.get("scan_mode") != scan_mode:
+                    raise HTTPException(
+                        409,
+                        "Idempotency-Key was already used for a different screening mode.",
+                    )
+                return JSONResponse(status_code=202, content=_job_payload(existing))
+        original_path = None
+        selfie_path = None
+        try:
+            original_path = await save_image(document)
+            if selfie and scan_mode in {"full", "identity"}:
+                selfie_path = await save_image(selfie)
+            job = job_store.create(
+                scan_mode,
+                has_selfie=selfie_path is not None,
+                idempotency_key=key,
+            )
+        except Exception:
+            if original_path is not None:
+                original_path.unlink(missing_ok=True)
+            if selfie_path is not None:
+                selfie_path.unlink(missing_ok=True)
+            raise
+        try:
+            _schedule_screening_job(job["job_id"], original_path, selfie_path, scan_mode)
+        except Exception:
+            if original_path is not None:
+                original_path.unlink(missing_ok=True)
+            if selfie_path is not None:
+                selfie_path.unlink(missing_ok=True)
+            job_store.fail(
+                job["job_id"],
+                ErrorCode.INTERNAL_ERROR.value,
+                public_message(ErrorCode.INTERNAL_ERROR),
+            )
+            raise
+        return JSONResponse(status_code=202, content=_job_payload(job))
+
+
+@app.get(
+    "/api/screening/jobs/{job_id}",
+    response_model=ScreeningJobResponse,
+    dependencies=[Depends(require_api_key)],
+)
+def get_screening_job(job_id: str):
+    job = job_store.get(Path(job_id).name)
+    if job is None or job.get("job_id") != job_id:
+        raise HTTPException(404, "Screening job not found.")
+    return _job_payload(job)
+
+
+@app.get(
+    "/api/screening/jobs/{job_id}/result",
+    response_model=AnalysisResponse,
+    dependencies=[Depends(require_api_key)],
+)
+def get_screening_job_result(job_id: str):
+    job = job_store.get(Path(job_id).name)
+    if job is None or job.get("job_id") != job_id:
+        raise HTTPException(404, "Screening job not found.")
+    if job.get("status") in {"failed", "cancelled"}:
+        raise HTTPException(409, "Screening job did not complete successfully.")
+    if job.get("status") != "completed" or not job.get("result_id"):
+        raise HTTPException(409, "Screening job is not complete yet.")
+    result_path = RESULTS / f"{Path(job['result_id']).name}.json"
+    if not result_path.is_file():
+        raise HTTPException(503, "Saved screening result is unavailable.")
+    try:
+        return json.loads(result_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        logger.exception("Stored result could not be read for job %s", job_id)
+        raise HTTPException(503, "Saved screening result could not be read.") from None
+
+
+@app.post(
+    "/api/screening/jobs/{job_id}/cancel",
+    response_model=ScreeningJobResponse,
+    dependencies=[Depends(require_api_key)],
+)
+def cancel_screening_job(job_id: str):
+    job = job_store.get(Path(job_id).name)
+    if job is None or job.get("job_id") != job_id:
+        raise HTTPException(404, "Screening job not found.")
+    updated = job_store.request_cancel(job_id)
+    if updated is None:
+        raise HTTPException(404, "Screening job not found.")
+    return _job_payload(updated)
+
+
 # Shared model instances have not been certified for concurrent inference.
 _model_lock = threading.Lock()
 
@@ -239,25 +469,48 @@ def _skipped_deepfake():
     }
 
 
-def analyze_sync(original_path, selfie_path, scan_mode="full"):
+def analyze_sync(
+    original_path,
+    selfie_path,
+    scan_mode="full",
+    progress=None,
+    cancel=None,
+):
+    def run_stage(stage):
+        if cancel is not None and cancel():
+            raise ScreeningCancelled()
+        if progress is not None:
+            progress(stage)
+
     image_id = uuid.uuid4().hex
     created_at = datetime.now(timezone.utc).isoformat()
+    run_stage("preprocessing")
     image = cv2.imread(str(original_path))
     processed = preprocess(image)
     processed_path = RESULTS / f"{image_id}_processed.jpg"
     cv2.imwrite(str(processed_path), processed)
+    run_stage("ocr")
     ocr = guarded(extract_fields, str(processed_path))
+    run_stage("validation")
     validation = validate(ocr)
 
     # Modes only skip work they explicitly do not request. Full remains the
     # backwards-compatible default and runs every available signal.
-    barcode = screen_barcode(image, ocr) if scan_mode in {"full", "integrity"} else _skipped_barcode()
+    if scan_mode in {"full", "integrity"}:
+        run_stage("barcode")
+        barcode = screen_barcode(image, ocr)
+    else:
+        barcode = _skipped_barcode()
     if barcode.get("matches_ocr_id") is False:
         validation['checks'].append({'rule': 'Barcode matches OCR identifier', 'status': 'WARNING'})
         validation['reasons'].append('Barcode payload differs from the OCR identifier; review manually.')
         if validation['status'] == 'PASS':
             validation['status'] = 'WARNING'
+    run_stage("tampering")
     tampering, overlay = analyze_tampering(processed)
+    # Metadata is read from the untouched original upload, not the enhanced copy.
+    if isinstance(tampering, dict):
+        tampering["metadata"] = analyze_metadata(original_path)
     heatmap_path = RESULTS / f"{image_id}_heatmap.jpg"
     cv2.imwrite(str(heatmap_path), overlay)
 
@@ -268,16 +521,20 @@ def analyze_sync(original_path, selfie_path, scan_mode="full"):
         # selfie (the biometric check). Do not run the document deepfake pass
         # first because its result would be overwritten.
         from backend.services.deepfake_service import analyze_deepfake
-        from backend.services.identity_v2_service import verify_identity
+        from backend.services.face_match_service import verify_faces
         selfie_img = cv2.imread(str(selfie_path))
-        face_match = guarded(verify_identity, image, selfie_img)
+        run_stage("face_verification")
+        face_match = guarded(verify_faces, image, selfie_img)
+        run_stage("deepfake")
         deepfake = guarded(analyze_deepfake, selfie_img)
     elif want_deepfake:
         from backend.services.deepfake_service import analyze_deepfake
+        run_stage("deepfake")
         deepfake = guarded(analyze_deepfake, processed)
     else:
         deepfake = _skipped_deepfake()
 
+    run_stage("risk_assessment")
     risk_assessment = assess_risk(
         tampering=tampering,
         identity=face_match,
@@ -291,6 +548,8 @@ def analyze_sync(original_path, selfie_path, scan_mode="full"):
         mode=runtime_mode(),
         screening_risk=risk_assessment["risk_level"],
         risk_score=risk_assessment["risk_score"],
+        verdict=risk_assessment.get("verdict"),
+        verdict_explanation=risk_assessment.get("verdict_explanation"),
         reasons=risk_assessment["reasons"],
         ocr=ocr,
         barcode=barcode,
@@ -309,6 +568,7 @@ def analyze_sync(original_path, selfie_path, scan_mode="full"):
         },
         disclaimer="Research/hackathon prototype. This assessment is not government verification or a legal determination of document authenticity.",
     )
+    run_stage("saving_result")
     (RESULTS / f"{image_id}.json").write_text(result.model_dump_json(indent=2, exclude={'barcode': {'raw_value'}}), encoding="utf-8")
     try:
         audit_store.record_run(_audit_metadata(image_id, result, risk_assessment))
@@ -432,8 +692,8 @@ async def verify_identity_v2_endpoint(document: UploadFile = File(...), selfie: 
     return await run_analysis(app, identity_sync, doc_path, selfie_path)
 
 def identity_sync(doc_path, selfie_path):
-    from backend.services.identity_v2_service import verify_identity
-    return guarded(verify_identity, cv2.imread(str(doc_path)), cv2.imread(str(selfie_path)))
+    from backend.services.face_match_service import verify_faces
+    return guarded(verify_faces, cv2.imread(str(doc_path)), cv2.imread(str(selfie_path)))
 
 
 @app.get("/api/result/{result_id}", response_model=AnalysisResponse, dependencies=[Depends(require_api_key)])

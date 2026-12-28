@@ -904,6 +904,64 @@
     return 'unknown';
   };
 
+  const createIdempotencyKey = () => {
+    try {
+      if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
+        return globalThis.crypto.randomUUID();
+      }
+    } catch (error) {
+      // Fall through to the timestamp/random fallback.
+    }
+    return `screen-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
+  };
+
+  const pollDelayMs = (attempt = 0) => {
+    const number = Math.max(0, Number(attempt) || 0);
+    return Math.min(10000, 1500 * Math.pow(2, Math.min(number, 3)));
+  };
+
+  const jobStageStates = (job) => {
+    const input = job || {};
+    const stages = Array.isArray(input.stages) ? input.stages : [];
+    const status = String(input.status || 'queued');
+    const completed = status === 'completed';
+    let currentIndex = stages.findIndex((stage) => stage && stage.key === input.stage);
+    if (!completed && currentIndex < 0 && ['failed', 'cancelled', 'cancelling'].includes(status)) {
+      const storedIndex = Number(input.stage_index);
+      if (Number.isInteger(storedIndex) && stages.length > 0) {
+        currentIndex = Math.min(stages.length - 1, Math.max(0, storedIndex));
+      }
+    }
+    return stages.map((stage, index) => {
+      let state = 'pending';
+      let statusLabel = 'Pending';
+      if (completed || (currentIndex >= 0 && index < currentIndex)) {
+        state = 'done';
+        statusLabel = 'Done';
+      }
+      if (!completed && index === currentIndex) {
+        if (status === 'failed') {
+          state = 'failed';
+          statusLabel = 'Failed';
+        } else if (status === 'cancelled' || status === 'cancelling') {
+          state = 'cancelling';
+          statusLabel = status === 'cancelled' ? 'Cancelled' : 'Stopping';
+        } else if (status === 'queued') {
+          state = 'active';
+          statusLabel = 'Queued';
+        } else {
+          state = 'active';
+          statusLabel = 'In progress';
+        }
+      }
+      return {
+        ...stage,
+        state,
+        statusLabel,
+      };
+    });
+  };
+
   return {
     MAX_UPLOAD_BYTES,
     ALLOWED_TYPES,
@@ -941,5 +999,8 @@
     historySignalStatus,
     historyQuery,
     statusClass,
+    createIdempotencyKey,
+    pollDelayMs,
+    jobStageStates,
   };
 });

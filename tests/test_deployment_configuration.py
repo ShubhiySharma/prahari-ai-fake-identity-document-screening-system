@@ -109,6 +109,29 @@ def test_cloudflare_pages_function_proxies_api_and_hides_keys():
     assert "secret-key" not in text
 
 
+def test_vercel_proxy_serves_frontend_and_proxies_api():
+    import json
+
+    config = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))
+    assert config["outputDirectory"] == "frontend"
+    assert "build_frontend_config.mjs" in config["buildCommand"]
+    routes = config["routes"]
+    api_route = next(route for route in routes if route.get("src") == "/api/(.*)")
+    assert api_route["dest"] == "/api/proxy"
+    transform = api_route["transforms"][0]
+    assert transform["type"] == "request.path"
+    assert transform["args"] == "/api/$1"
+    assert any(route.get("handle") == "filesystem" for route in routes)
+
+    proxy = (ROOT / "api" / "proxy.mjs").read_text(encoding="utf-8")
+    assert "PRAHARI_BACKEND_URL" in proxy
+    assert "PRAHARI_API_KEY" in proxy
+    assert "X-API-Key" in proxy
+    assert "503" in proxy
+    assert "502" in proxy
+    assert "secret-key" not in proxy
+
+
 def test_index_loads_runtime_config_before_app():
     text = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
     assert '/js/config.js' in text

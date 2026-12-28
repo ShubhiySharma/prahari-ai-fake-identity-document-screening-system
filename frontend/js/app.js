@@ -25,10 +25,14 @@ document.addEventListener('DOMContentLoaded', () => {
     historySignalStatus,
     statusClass,
     combineEvidenceStatuses,
+    createIdempotencyKey,
+    pollDelayMs,
+    jobStageStates,
   } = H;
 
-  // Model loads can be slow, so this is generous; override per deployment
-  // with window.PRAHARI_REQUEST_TIMEOUT_MS before app.js loads.
+  // This bounds each short HTTP request (job submission or one status poll),
+  // not the whole screening job. Full screening runs in a background job.
+  // Override per deployment with window.PRAHARI_REQUEST_TIMEOUT_MS.
   const REQUEST_TIMEOUT_MS = Number(window.PRAHARI_REQUEST_TIMEOUT_MS) > 0
     ? Number(window.PRAHARI_REQUEST_TIMEOUT_MS)
     : 120000;
@@ -67,10 +71,17 @@ document.addEventListener('DOMContentLoaded', () => {
   const loadingModeText = document.querySelector('#loading-mode-text');
   const loadingChecks = document.querySelector('#loading-checks');
   const loadingTimer = document.querySelector('#loading-timer');
+  const loadingJobId = document.querySelector('#loading-job-id');
+  const loadingNote = document.querySelector('#loading-note');
+  const retryPollBtn = document.querySelector('#retry-poll-btn');
   const docInput = document.querySelector('#document');
   const selfieInput = document.querySelector('#selfie');
   const docChosen = document.querySelector('#doc-chosen');
   const selfieChosen = document.querySelector('#selfie-chosen');
+  const docPreviewWrap = document.querySelector('#doc-preview-wrap');
+  const docPreview = document.querySelector('#doc-preview');
+  const selfiePreviewWrap = document.querySelector('#selfie-preview-wrap');
+  const selfiePreview = document.querySelector('#selfie-preview');
   const uploadHint = document.querySelector('#upload-hint');
   const uploadContinueBtn = document.querySelector('#upload-continue-btn');
   const qualityBackBtn = document.querySelector('#quality-back-btn');
@@ -100,11 +111,12 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   const scenarioDefinitions = [
-    { id: 'genuine', label: 'Genuine specimen', description: 'Synthetic specimen with basic document fields.', path: '/demo/demo_real_01.png' },
-    { id: 'alternate', label: 'Second specimen', description: 'Different synthetic portrait and field values.', path: '/demo/demo_real_02.png' },
-    { id: 'text-tampered', label: 'Text altered specimen', description: 'Identifier field visibly altered for review practice.', path: '/demo/demo_text_tampered_01.png' },
-    { id: 'photo-tampered', label: 'Photo altered specimen', description: 'Portrait area changed on a synthetic document.', path: '/demo/demo_photo_tampered_01.png' },
-    { id: 'synthetic-face', label: 'Synthetic face specimen', description: 'Marked specimen with synthetic facial features.', path: '/demo/demo_deepfake_01.png' },
+    { id: 'genuine', label: 'Realistic ID specimen', description: 'FantasyID synthetic identity card with fictional fields and a realistic portrait. Use Quick or Full scan.', path: '/demo/fantasyid_genuine_01.jpg' },
+    { id: 'alternate', label: 'Second realistic ID specimen', description: 'Different FantasyID synthetic card with fictional data and a realistic portrait.', path: '/demo/fantasyid_genuine_02.jpg' },
+    { id: 'portrait-match', label: 'Face match (realistic ID)', description: 'FantasyID card plus a reference portrait of the same synthetic card holder. Use Identity Verification mode.', path: '/demo/fantasyid_genuine_01.jpg', selfiePath: '/demo/fantasyid_reference_match_01.jpg' },
+    { id: 'portrait-mismatch', label: 'Different person (realistic ID)', description: 'FantasyID card plus a reference portrait of a different synthetic person. Use Identity Verification mode.', path: '/demo/fantasyid_genuine_01.jpg', selfiePath: '/demo/fantasyid_reference_other_01.jpg' },
+    { id: 'photo-tampered', label: 'Face-swapped specimen', description: 'FantasyID manipulated card with a swapped portrait. Use Full scan and compare with a reference face.', path: '/demo/fantasyid_face_swapped_01.jpg' },
+    { id: 'text-tampered', label: 'Text-altered specimen', description: 'FantasyID manipulated card with changed text fields and inconsistent dates. Use Integrity or Full scan.', path: '/demo/fantasyid_text_altered_01.jpg' },
   ];
 
   const state = {
@@ -138,6 +150,11 @@ document.addEventListener('DOMContentLoaded', () => {
   let activeController = null;
   let loadingTimerId = null;
   let requestStartedAt = 0;
+  let activeJob = null;
+  let lastSubmission = null;
+  let pollTimerId = null;
+  let pollTimerResolve = null;
+  let pollRetryRequested = false;
 
   // -----------------------------------------------------------------------
   // Small UI helpers
@@ -190,10 +207,36 @@ document.addEventListener('DOMContentLoaded', () => {
     element.hidden = false;
   };
 
+  const previewUrls = { doc: null, selfie: null };
+  const setFilePreview = (kind, file, imageEl, wrapEl) => {
+    if (!imageEl || !wrapEl) return;
+    if (previewUrls[kind]) {
+      URL.revokeObjectURL(previewUrls[kind]);
+      previewUrls[kind] = null;
+    }
+    if (!file) {
+      imageEl.removeAttribute('src');
+      wrapEl.hidden = true;
+      return;
+    }
+    try {
+      const url = URL.createObjectURL(file);
+      previewUrls[kind] = url;
+      imageEl.src = url;
+      wrapEl.hidden = false;
+    } catch (error) {
+      wrapEl.hidden = true;
+    }
+  };
+
   const updateSelectedFileLabels = () => {
-    setChosenLabelFromFile(currentDocFile(), docChosen);
-    setChosenLabelFromFile(currentSelfieFile(), selfieChosen);
-    if (uploadHint && currentDocFile()) {
+    const docFile = currentDocFile();
+    const selfieFile = currentSelfieFile();
+    setChosenLabelFromFile(docFile, docChosen);
+    setChosenLabelFromFile(selfieFile, selfieChosen);
+    setFilePreview('doc', docFile, docPreview, docPreviewWrap);
+    setFilePreview('selfie', selfieFile, selfiePreview, selfiePreviewWrap);
+    if (uploadHint && docFile) {
       uploadHint.textContent = 'Image selected. Continue to run the browser-side quality check.';
     }
   };
@@ -367,22 +410,34 @@ document.addEventListener('DOMContentLoaded', () => {
     if (healthDot) healthDot.classList.toggle('offline', !online);
   };
 
+  // Free backend hosting can wake slowly. Retry before reporting offline so a
+  // cold start or a transient proxy error is not shown as a lost connection.
+  const HEALTH_RETRY_DELAYS_MS = [2000, 4000, 8000];
+
   const checkHealth = async () => {
-    try {
-      const response = await fetch(apiUrl(API_BASE, '/api/health'), { headers: authHeaders() });
-      if (!response.ok) throw new Error('Health request failed');
-      const data = await response.json();
-      if (!data || data.status !== 'ok' || typeof data.mode !== 'string') {
-        throw new Error('Unexpected health response');
+    for (let attempt = 0; attempt <= HEALTH_RETRY_DELAYS_MS.length; attempt += 1) {
+      try {
+        const response = await fetch(apiUrl(API_BASE, '/api/health'), { headers: authHeaders() });
+        if (!response.ok) throw new Error('Health request failed');
+        const data = await response.json();
+        if (!data || data.status !== 'ok' || typeof data.mode !== 'string') {
+          throw new Error('Unexpected health response');
+        }
+        setHealth(true, `Backend online · ${data.mode}`);
+        const modeNote = data.mode === 'DEMO'
+          ? 'DEMO mode: heuristic and optional signals are labelled in the evidence explorer.'
+          : 'AI MODEL mode: check each signal block for its reported mode and availability.';
+        const healthMode = document.querySelector('#runtime-mode-note');
+        if (healthMode) healthMode.textContent = modeNote;
+        return;
+      } catch {
+        if (attempt < HEALTH_RETRY_DELAYS_MS.length) {
+          if (healthText) healthText.textContent = 'Checking backend…';
+          await new Promise((resolve) => window.setTimeout(resolve, HEALTH_RETRY_DELAYS_MS[attempt]));
+          continue;
+        }
+        setHealth(false, 'Backend not reachable');
       }
-      setHealth(true, `Backend online · ${data.mode}`);
-      const modeNote = data.mode === 'DEMO'
-        ? 'DEMO mode: heuristic and optional signals are labelled in the evidence explorer.'
-        : 'AI MODEL mode: check each signal block for its reported mode and availability.';
-      const healthMode = document.querySelector('#runtime-mode-note');
-      if (healthMode) healthMode.textContent = modeNote;
-    } catch (error) {
-      setHealth(false, 'Backend not reachable');
     }
   };
 
@@ -421,13 +476,18 @@ document.addEventListener('DOMContentLoaded', () => {
         uploadHint.textContent = `Loading ${scenario.label}…`;
         try {
           const file = await loadScenarioFile(scenario.path, scenario.path.split('/').pop());
+          const selfieFile = scenario.selfiePath
+            ? await loadScenarioFile(scenario.selfiePath, scenario.selfiePath.split('/').pop())
+            : null;
           if (form) form.reset();
           state.docFile = file;
           activeDemoDocument = file;
-          state.selfieFile = null;
-          activeDemoSelfie = null;
-          selfieChosen.hidden = true;
-          selfieChosen.textContent = '';
+          state.selfieFile = selfieFile;
+          activeDemoSelfie = selfieFile;
+          if (!selfieFile) {
+            selfieChosen.hidden = true;
+            selfieChosen.textContent = '';
+          }
           resetQuality();
           updateSelectedFileLabels();
           await runQualityChecks();
@@ -780,10 +840,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const renderLoadingChecks = (mode, checks) => {
     if (!loadingChecks) return;
     loadingChecks.innerHTML = checks.map((key) => `
-      <li data-loading-check="${esc(key)}">
+      <li data-loading-check="${esc(key)}" data-state="pending">
         <span class="step-indicator" aria-hidden="true">•</span>
         <span>${esc(coverageLabels[key] || key)}</span>
-        <span class="loading-check-status">Requested</span>
+        <span class="loading-check-status">Waiting</span>
       </li>
     `).join('');
   };
@@ -805,21 +865,508 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   // -----------------------------------------------------------------------
-  // Screening submission (timeout, abort, errors, restore)
+  // Screening submission (async job, progress, recovery, retries)
   // -----------------------------------------------------------------------
+
+  const ACTIVE_JOB_STORAGE_KEY = 'prahari.activeScreeningJob.v1';
+  const POLL_REQUEST_TIMEOUT_MS = 30000;
+
+  const readStoredActiveJob = () => {
+    try {
+      const raw = window.localStorage.getItem(ACTIVE_JOB_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed.jobId !== 'string' || !parsed.jobId) return null;
+      return parsed;
+    } catch (error) {
+      return null;
+    }
+  };
+
+  const storeActiveJob = (job) => {
+    try { window.localStorage.setItem(ACTIVE_JOB_STORAGE_KEY, JSON.stringify(job)); } catch (error) { /* storage can be blocked */ }
+  };
+
+  const clearStoredActiveJob = () => {
+    try { window.localStorage.removeItem(ACTIVE_JOB_STORAGE_KEY); } catch (error) { /* storage can be blocked */ }
+  };
+
+  const readJsonResponse = async (response) => {
+    const raw = await response.text();
+    let data = null;
+    try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
+    return data;
+  };
+
+  const showConnectionIssue = (message) => {
+    if (loadingNote) loadingNote.textContent = message;
+    if (retryPollBtn) retryPollBtn.hidden = false;
+  };
+
+  const clearConnectionIssue = () => {
+    if (retryPollBtn) retryPollBtn.hidden = true;
+  };
+
+  const sleepForNextPoll = (delayMs) => new Promise((resolve) => {
+    if (pollRetryRequested) {
+      pollRetryRequested = false;
+      resolve();
+      return;
+    }
+    pollTimerResolve = resolve;
+    pollTimerId = window.setTimeout(() => {
+      pollTimerId = null;
+      pollTimerResolve = null;
+      resolve();
+    }, delayMs);
+  });
+
+  if (retryPollBtn) {
+    retryPollBtn.addEventListener('click', () => {
+      pollRetryRequested = true;
+      clearConnectionIssue();
+      if (pollTimerId) {
+        clearTimeout(pollTimerId);
+        pollTimerId = null;
+      }
+      if (pollTimerResolve) {
+        const resolve = pollTimerResolve;
+        pollTimerResolve = null;
+        resolve();
+      }
+    });
+  }
+
+  const startLoadingUi = (mode, startedAt = Date.now()) => {
+    requestInFlight = true;
+    state.requestInFlight = true;
+    userCancelled = false;
+    requestTimedOut = false;
+    analyzeBtn.disabled = true;
+    uploadPanel.hidden = true;
+    if (setupFlow) setupFlow.hidden = false;
+    loading.hidden = false;
+    results.hidden = true;
+    setStepPanel(0);
+    setStepper(4, [1, 2, 3]);
+    state.step = 4;
+    requestStartedAt = startedAt;
+    if (loadingTimer) loadingTimer.textContent = `Elapsed: ${Math.max(0, Math.round((Date.now() - startedAt) / 1000))}s`;
+    if (loadingTimerId) clearInterval(loadingTimerId);
+    loadingTimerId = window.setInterval(() => {
+      if (loadingTimer) {
+        const elapsed = Math.round((Date.now() - requestStartedAt) / 1000);
+        loadingTimer.textContent = `Elapsed: ${elapsed}s`;
+      }
+    }, 1000);
+    const activeChecks = requestedModeChecks(mode);
+    if (loadingModeText) loadingModeText.textContent = `${mode.label} · sending screening job...`;
+    if (loadingJobId) { loadingJobId.hidden = true; loadingJobId.textContent = ''; }
+    if (loadingNote) loadingNote.textContent = 'The server has not started this screening yet.';
+    clearConnectionIssue();
+    renderLoadingChecks(mode, activeChecks);
+  };
+
+  const renderJobProgress = (job) => {
+    if (!loadingChecks) return;
+    const stages = jobStageStates(job);
+    loadingChecks.innerHTML = stages.map((stage) => `
+      <li data-loading-check="${esc(stage.key)}" data-state="${esc(stage.state)}">
+        <span class="step-indicator" aria-hidden="true">${stage.state === 'done' ? '✓' : (stage.state === 'failed' ? '!' : '•')}</span>
+        <span>${esc(stage.label || stage.key)}</span>
+        <span class="loading-check-status">${esc(stage.statusLabel)}</span>
+      </li>
+    `).join('');
+    const mode = SCAN_MODES[normalizeScanMode(job.scan_mode || (activeJob && activeJob.modeId) || 'full')] || SCAN_MODES.full;
+    if (loadingModeText) loadingModeText.textContent = `${mode.label} · ${job.stage_label || 'Working'}`;
+    if (loadingJobId) {
+      loadingJobId.textContent = `Screening job: ${job.job_id}`;
+      loadingJobId.hidden = false;
+    }
+    if (loadingNote) {
+      if (job.status === 'completed') loadingNote.textContent = 'Screening finished. Loading the saved result...';
+      else if (job.status === 'failed') loadingNote.textContent = 'The screening job failed. No result was produced.';
+      else if (job.status === 'cancelling' || job.status === 'cancelled') loadingNote.textContent = 'Cancellation requested. The server stops after the current check finishes.';
+      else loadingNote.textContent = 'The server runs this screening as a background job. This panel shows the server-reported stage, not a promise that the check passed.';
+    }
+  };
+
+  const showScreeningError = (message, options = {}) => {
+    const canRetry = Boolean(options.canRetry && currentDocFile());
+    results.innerHTML = `
+      <div class="panel error-panel" role="alert">
+        <div class="error-header">
+          <span class="error-badge" aria-hidden="true">!</span>
+          <div>
+            <div class="error-title">Screening could not be completed</div>
+            <p>${esc(message)}</p>
+          </div>
+        </div>
+        <div class="error-details">
+          The screening did not return a result. Check the backend connection, the selected mode, and that the image is valid and readable, then try again. No result was invented or cached for this request.
+        </div>
+        <div class="error-actions">
+          ${canRetry ? '<button type="button" class="primary-btn" id="retry-screening-btn">Retry screening</button>' : ''}
+          <button type="button" class="ghost-btn" id="new-screening-error-btn">Start new screening</button>
+        </div>
+      </div>
+    `;
+    results.hidden = false;
+    uploadPanel.hidden = false;
+    setStepPanel(3);
+    state.step = 3;
+    setStepper(3, [1, 2]);
+    updateConfigureState();
+    document.querySelector('#new-screening-error-btn')?.addEventListener('click', () => resetAll());
+    document.querySelector('#retry-screening-btn')?.addEventListener('click', () => {
+      if (requestInFlight) return;
+      const mode = SCAN_MODES[normalizeScanMode(options.modeId || state.mode)] || SCAN_MODES.full;
+      const reuseKey = Boolean(options.reuseKey && options.idempotencyKey);
+      const key = reuseKey ? options.idempotencyKey : createIdempotencyKey();
+      submitScreeningJob({ mode, idempotencyKey: key });
+    });
+  };
+
+  const fetchJobStatus = async (jobId) => {
+    const controller = new AbortController();
+    activeController = controller;
+    state.activeController = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), POLL_REQUEST_TIMEOUT_MS);
+    try {
+      const response = await fetch(apiUrl(API_BASE, `/api/screening/jobs/${encodeURIComponent(jobId)}`), {
+        headers: authHeaders(),
+        signal: controller.signal,
+      });
+      const data = await readJsonResponse(response);
+      if (!response.ok) {
+        const error = new Error(messageForStatus(response.status, data && (data.detail || data.message)));
+        error.status = response.status;
+        error.permanent = response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429;
+        throw error;
+      }
+      if (!data || !data.job_id || !data.status) {
+        throw new Error('The server returned an unreadable screening status.');
+      }
+      return data;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
+  const fetchJobResult = async (jobId) => {
+    const controller = new AbortController();
+    activeController = controller;
+    state.activeController = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), POLL_REQUEST_TIMEOUT_MS);
+    try {
+      const response = await fetch(apiUrl(API_BASE, `/api/screening/jobs/${encodeURIComponent(jobId)}/result`), {
+        headers: authHeaders(),
+        signal: controller.signal,
+      });
+      const data = await readJsonResponse(response);
+      if (!response.ok) {
+        const error = new Error(messageForStatus(response.status, data && (data.detail || data.message)));
+        error.status = response.status;
+        error.permanent = true;
+        throw error;
+      }
+      if (!data || typeof data !== 'object' || !data.id) {
+        const error = new Error('The saved screening result could not be read.');
+        error.permanent = true;
+        throw error;
+      }
+      return data;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
+  const waitForJobResult = async (job, mode) => {
+    let transientAttempts = 0;
+    while (true) {
+      if (userCancelled) {
+        const cancelled = new Error('Screening cancelled. No result was produced for this request.');
+        cancelled.name = 'AbortError';
+        cancelled.userCancelled = true;
+        throw cancelled;
+      }
+      let status;
+      try {
+        status = await fetchJobStatus(job.jobId);
+        transientAttempts = 0;
+        clearConnectionIssue();
+      } catch (error) {
+        if (userCancelled) {
+          const cancelled = new Error('Screening cancelled. No result was produced for this request.');
+          cancelled.name = 'AbortError';
+          cancelled.userCancelled = true;
+          throw cancelled;
+        }
+        if (error && error.permanent) throw error;
+        transientAttempts += 1;
+        showConnectionIssue(`Connection interrupted. Retrying job status (attempt ${transientAttempts})...`);
+        await sleepForNextPoll(pollDelayMs(transientAttempts));
+        continue;
+      }
+
+      activeJob = { ...(activeJob || job), jobId: status.job_id, modeId: mode.id };
+      storeActiveJob(activeJob);
+      renderJobProgress(status);
+
+      if (status.status === 'completed') {
+        try {
+          return await fetchJobResult(status.job_id);
+        } catch (error) {
+          if (userCancelled) {
+            const cancelled = new Error('Screening cancelled. No result was produced for this request.');
+            cancelled.name = 'AbortError';
+            cancelled.userCancelled = true;
+            throw cancelled;
+          }
+          if (error && error.permanent) throw error;
+          transientAttempts += 1;
+          showConnectionIssue(`Result is ready, but the connection was interrupted. Retrying download (attempt ${transientAttempts})...`);
+          await sleepForNextPoll(pollDelayMs(transientAttempts));
+          continue;
+        }
+      }
+      if (status.status === 'failed') {
+        const failure = new Error(status.message || 'The screening job failed. No result was produced.');
+        failure.jobFailed = true;
+        throw failure;
+      }
+      if (status.status === 'cancelled') {
+        const cancelled = new Error('Screening cancelled. No result was produced for this request.');
+        cancelled.name = 'AbortError';
+        cancelled.jobCancelled = true;
+        throw cancelled;
+      }
+      await sleepForNextPoll(status.status === 'running' ? 2000 : 1500);
+    }
+  };
+
+  const cancelActiveScreening = async () => {
+    userCancelled = true;
+    if (activeController) activeController.abort();
+    if (pollTimerId) {
+      clearTimeout(pollTimerId);
+      pollTimerId = null;
+    }
+    if (pollTimerResolve) {
+      const resolve = pollTimerResolve;
+      pollTimerResolve = null;
+      resolve();
+    }
+    const job = activeJob;
+    activeJob = null;
+    clearStoredActiveJob();
+    if (job && job.jobId) {
+      try {
+        await fetch(apiUrl(API_BASE, `/api/screening/jobs/${encodeURIComponent(job.jobId)}/cancel`), {
+          method: 'POST',
+          headers: authHeaders(),
+          keepalive: true,
+        });
+      } catch (error) {
+        // The client stops waiting. The server job finishes on its own.
+      }
+    }
+  };
 
   if (cancelBtn) {
     cancelBtn.addEventListener('click', () => {
-      userCancelled = true;
-      if (activeController) activeController.abort();
+      cancelActiveScreening();
     });
   }
+
+  const submitScreeningJob = async ({ mode, idempotencyKey }) => {
+    if (requestInFlight) return;
+    clearMessage(formMessage);
+    const docFile = currentDocFile();
+    const selfieFile = currentSelfieFile();
+    if (!docFile) {
+      showMessage(formMessage, 'Please select an identity document image before starting the screening flow.');
+      goToStep(1);
+      return;
+    }
+    const fileError = validateFile(docFile, 'Identity document') || validateFile(selfieFile, 'Reference face');
+    if (fileError) {
+      showMessage(formMessage, fileError);
+      return;
+    }
+    if (mode.requiresSelfie && !selfieFile) {
+      showMessage(formMessage, 'Identity Verification requires a reference face image. Add one in Upload, or choose another mode.');
+      return;
+    }
+    if (mode.requiresSelfie && !state.selfieQuality) {
+      state.selfieQuality = await measureFileQuality(selfieFile, 'Reference face');
+    }
+
+    lastSubmission = { idempotencyKey, modeId: mode.id };
+    startLoadingUi(mode, Date.now());
+    const formData = buildMultipartPayload(mode);
+    activeController = new AbortController();
+    state.activeController = activeController;
+    const timeoutId = setTimeout(() => {
+      requestTimedOut = true;
+      activeController.abort();
+    }, REQUEST_TIMEOUT_MS);
+    let screeningSucceeded = false;
+
+    try {
+      // The upload/validation request only creates a job. It returns 202 with a
+      // job id, so the browser never waits for the long CPU pipeline in one
+      // HTTP request. Retries reuse the same key to prevent duplicate jobs.
+      const response = await fetch(apiUrl(API_BASE, '/api/screening/jobs'), {
+        method: 'POST',
+        headers: { ...authHeaders(), 'Idempotency-Key': idempotencyKey },
+        body: formData,
+        signal: activeController.signal,
+      });
+      const data = await readJsonResponse(response);
+      if (!response.ok) {
+        const failure = new Error(messageForStatus(response.status, data && (data.detail || data.message)));
+        failure.httpStatus = response.status;
+        throw failure;
+      }
+      if (!data || !data.job_id) {
+        const failure = new Error('The server did not return a screening job id. Please retry.');
+        failure.transient = true;
+        throw failure;
+      }
+      clearTimeout(timeoutId);
+      activeJob = {
+        jobId: data.job_id,
+        modeId: mode.id,
+        idempotencyKey,
+        startedAt: data.created_at || new Date().toISOString(),
+      };
+      storeActiveJob(activeJob);
+      renderJobProgress(data);
+      const result = await waitForJobResult(activeJob, mode);
+      renderResults(result, { fromHistory: false });
+      clearStoredActiveJob();
+      activeJob = null;
+      lastSubmission = null;
+      screeningSucceeded = true;
+    } catch (error) {
+      activeJob = null;
+      let message;
+      let transientSubmission = false;
+      let jobFailure = false;
+      if (error && error.name === 'AbortError' && (userCancelled || error.userCancelled || error.jobCancelled)) {
+        message = 'Screening cancelled. No result was produced for this request.';
+        clearStoredActiveJob();
+      } else if (error && error.name === 'AbortError' && requestTimedOut) {
+        message = `The screening request timed out after ${Math.round(REQUEST_TIMEOUT_MS / 1000)} seconds while sending the job. The server may still have received it — retry uses the same request key to avoid a duplicate job.`;
+        transientSubmission = true;
+      } else if (error instanceof TypeError) {
+        message = 'Could not reach the backend. The screening may not have started. Retry uses the same request key to avoid a duplicate job.';
+        transientSubmission = true;
+      } else if (error && error.jobFailed) {
+        message = error.message || 'The screening job failed. No result was produced.';
+        jobFailure = true;
+        clearStoredActiveJob();
+      } else if (error && error.jobCancelled) {
+        message = error.message || 'Screening cancelled. No result was produced.';
+        clearStoredActiveJob();
+      } else if (error && error.status === 404) {
+        message = 'The screening job is no longer available on the server. It may have been lost after a server restart. Start a new screening.';
+        jobFailure = true;
+        clearStoredActiveJob();
+      } else if (error && error.transient) {
+        message = error.message;
+        transientSubmission = true;
+      } else if (error && error.httpStatus) {
+        message = error.message;
+        transientSubmission = error.httpStatus >= 500 || error.httpStatus === 408 || error.httpStatus === 429;
+        clearStoredActiveJob();
+      } else {
+        message = (error && error.message) || 'A backend or image-processing error occurred.';
+        clearStoredActiveJob();
+      }
+      showScreeningError(message, {
+        canRetry: Boolean(currentDocFile()) && (transientSubmission || jobFailure),
+        reuseKey: transientSubmission,
+        idempotencyKey,
+        modeId: mode.id,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+      if (loadingTimerId) {
+        clearInterval(loadingTimerId);
+        loadingTimerId = null;
+      }
+      if (pollTimerId) {
+        clearTimeout(pollTimerId);
+        pollTimerId = null;
+      }
+      pollTimerResolve = null;
+      activeController = null;
+      state.activeController = null;
+      requestInFlight = false;
+      state.requestInFlight = false;
+      analyzeBtn.disabled = false;
+      loading.hidden = true;
+      updateConfigureState();
+    }
+    if (screeningSucceeded) goToStep(5);
+  };
+
+  const restoreActiveScreening = async (saved) => {
+    if (!saved || !saved.jobId || requestInFlight) return;
+    const mode = SCAN_MODES[normalizeScanMode(saved.modeId || 'full')] || SCAN_MODES.full;
+    const startedMs = Date.parse(saved.startedAt || '') || Date.now();
+    startLoadingUi(mode, startedMs);
+    activeJob = { ...saved };
+    if (loadingJobId) {
+      loadingJobId.textContent = `Screening job: ${saved.jobId}`;
+      loadingJobId.hidden = false;
+    }
+    if (loadingModeText) loadingModeText.textContent = `${mode.label} · restoring the screening job...`;
+    try {
+      const result = await waitForJobResult(activeJob, mode);
+      renderResults(result, { fromHistory: false });
+      clearStoredActiveJob();
+      activeJob = null;
+      goToStep(5);
+    } catch (error) {
+      activeJob = null;
+      clearStoredActiveJob();
+      let message;
+      if (error && (error.jobFailed || error.jobCancelled)) message = error.message;
+      else if (error && error.name === 'AbortError') message = 'Screening cancelled. No result was produced for this request.';
+      else message = (error && error.message) || 'The previous screening job could not be restored. Start a new screening.';
+      showScreeningError(message, {
+        canRetry: Boolean(currentDocFile()),
+        reuseKey: false,
+        idempotencyKey: createIdempotencyKey(),
+        modeId: mode.id,
+      });
+    } finally {
+      if (loadingTimerId) {
+        clearInterval(loadingTimerId);
+        loadingTimerId = null;
+      }
+      if (pollTimerId) {
+        clearTimeout(pollTimerId);
+        pollTimerId = null;
+      }
+      pollTimerResolve = null;
+      activeController = null;
+      state.activeController = null;
+      requestInFlight = false;
+      state.requestInFlight = false;
+      analyzeBtn.disabled = false;
+      loading.hidden = true;
+      updateConfigureState();
+    }
+  };
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (requestInFlight) return; // double submit must not start two requests
     clearMessage(formMessage);
-
     const docFile = currentDocFile();
     const selfieFile = currentSelfieFile();
     if (!docFile) {
@@ -837,111 +1384,7 @@ document.addEventListener('DOMContentLoaded', () => {
       showMessage(formMessage, 'Identity Verification requires a reference face image. Add one in Upload, or choose another mode.');
       return;
     }
-    if (mode.requiresSelfie && !state.selfieQuality) {
-      state.selfieQuality = await measureFileQuality(selfieFile, 'Reference face');
-    }
-
-    requestInFlight = true;
-    state.requestInFlight = true;
-    userCancelled = false;
-    requestTimedOut = false;
-    analyzeBtn.disabled = true;
-    uploadPanel.hidden = true;
-    if (setupFlow) setupFlow.hidden = false;
-    loading.hidden = false;
-    if (srStatus) srStatus.textContent = 'Screening started. Analysis is in progress.';
-    results.hidden = true;
-    setStepPanel(0);
-    setStepper(4, [1, 2, 3]);
-    state.step = 4;
-    const activeChecks = requestedModeChecks(mode);
-    loadingModeText.textContent = `${mode.label} · ${activeChecks.length} requested check(s).`;
-    renderLoadingChecks(mode, activeChecks);
-    requestStartedAt = Date.now();
-    if (loadingTimer) loadingTimer.textContent = 'Elapsed: 0s';
-    loadingTimerId = window.setInterval(() => {
-      if (loadingTimer) {
-        const elapsed = Math.round((Date.now() - requestStartedAt) / 1000);
-        loadingTimer.textContent = `Elapsed: ${elapsed}s`;
-      }
-    }, 1000);
-
-    const formData = buildMultipartPayload(mode);
-    activeController = new AbortController();
-    state.activeController = activeController;
-    const timeoutId = setTimeout(() => {
-      requestTimedOut = true;
-      activeController.abort();
-    }, REQUEST_TIMEOUT_MS);
-    let screeningSucceeded = false;
-
-    try {
-      const response = await fetch(apiUrl(API_BASE, '/api/analyze'), {
-        method: 'POST',
-        headers: authHeaders(),
-        body: formData,
-        signal: activeController.signal,
-      });
-
-      // Error bodies are not always JSON (proxy/500 pages) — parse safely.
-      const raw = await response.text();
-      let data = null;
-      try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
-      if (!response.ok) {
-        throw new Error(messageForStatus(response.status, data && (data.detail || data.message)));
-      }
-      if (!data) throw new Error('The server returned an unreadable response. Please try again.');
-
-      renderResults(data, { fromHistory: false });
-      screeningSucceeded = true;
-    } catch (error) {
-      let message;
-      if (error && error.name === 'AbortError' && userCancelled) {
-        message = 'Request cancelled. You can adjust the images and start again whenever you are ready.';
-      } else if (error && error.name === 'AbortError' && requestTimedOut) {
-        message = `The request timed out after ${Math.round(REQUEST_TIMEOUT_MS / 1000)} seconds. The backend may still be loading models — please retry.`;
-      } else if (error instanceof TypeError) {
-        message = 'Could not reach the backend. Check it is running and reachable, then try again.';
-      } else {
-        message = (error && error.message) || 'A backend or image-processing error occurred.';
-      }
-      results.innerHTML = `
-        <div class="panel error-panel" role="alert">
-          <div class="error-header">
-            <span class="error-badge" aria-hidden="true">!</span>
-            <div>
-              <div class="error-title" id="screening-error-title" tabindex="-1">Screening could not be completed</div>
-              <p>${esc(message)}</p>
-            </div>
-          </div>
-          <div class="error-details">
-            The screening did not return a result. Check the backend connection, the selected mode, and that the image is valid and readable, then try again. No result was invented or cached for this request.
-          </div>
-        </div>
-      `;
-      results.hidden = false;
-      if (srStatus) srStatus.textContent = `Screening failed. ${message}`;
-      results.querySelector('#screening-error-title')?.focus();
-      uploadPanel.hidden = false;
-      setStepPanel(3);
-      state.step = 3;
-      setStepper(3, [1, 2]);
-      updateConfigureState();
-    } finally {
-      clearTimeout(timeoutId);
-      if (loadingTimerId) {
-        clearInterval(loadingTimerId);
-        loadingTimerId = null;
-      }
-      activeController = null;
-      state.activeController = null;
-      requestInFlight = false;
-      state.requestInFlight = false;
-      analyzeBtn.disabled = false;
-      loading.hidden = true;
-      updateConfigureState();
-    }
-    if (screeningSucceeded) goToStep(5);
+    await submitScreeningJob({ mode, idempotencyKey: createIdempotencyKey() });
   });
 
   // -----------------------------------------------------------------------
@@ -1542,10 +1985,184 @@ document.addEventListener('DOMContentLoaded', () => {
     }, { once: true });
   };
 
+  const VERDICT_META = {
+    VERIFIED: {
+      label: 'VERIFIED',
+      headline: 'No anomaly found by the requested checks',
+      description: 'All requested checks completed and none found a problem. This is a screening outcome, not a legal guarantee of authenticity.',
+    },
+    FLAGGED: {
+      label: 'FLAGGED',
+      headline: 'Suspicious evidence found',
+      description: 'One or more checks found evidence that needs manual investigation.',
+    },
+    UNKNOWN: {
+      label: 'UNKNOWN',
+      headline: 'Inconclusive result',
+      description: 'At least one requested check did not complete or returned a warning. Missing checks are not passes.',
+    },
+    MODEL_UNAVAILABLE: {
+      label: 'MODEL UNAVAILABLE',
+      headline: 'Requested models did not run',
+      description: 'The verification models were not available. No check was treated as a pass.',
+    },
+  };
+
+  const resolveVerdict = (data) => {
+    const raw = String((data && data.verdict) || '').trim().toUpperCase().replace(/\s+/g, '_');
+    if (VERDICT_META[raw]) return { key: raw, ...VERDICT_META[raw] };
+    const risk = String(data && data.screening_risk || 'UNKNOWN').toUpperCase();
+    const tamper = String(data && data.tampering && data.tampering.prediction || '').toUpperCase();
+    const identity = String(data && data.face_match && (data.face_match.prediction || data.face_match.decision) || '').toUpperCase();
+    const deepfake = String(data && data.deepfake && data.deepfake.prediction || '').toUpperCase();
+    const validation = String(data && data.validation && data.validation.status || '').toUpperCase();
+    let key = 'UNKNOWN';
+    if (
+      risk === 'HIGH' ||
+      tamper === 'TAMPERED' ||
+      identity === 'MISMATCH' ||
+      identity === 'IMPERSONATION' ||
+      deepfake === 'SUSPICIOUS' ||
+      validation === 'FAIL'
+    ) {
+      key = 'FLAGGED';
+    }
+    return { key, ...VERDICT_META[key] };
+  };
+
+  const signalCardsHtml = (data) => {
+    const upper = (value) => String(value || '').trim().toUpperCase();
+    const breakdown = data.evidence_breakdown || {};
+    const cards = [];
+
+    const ocr = data.ocr || {};
+    const ocrStatus = String(ocr.status || '').toLowerCase();
+    const fieldCount = ocr.fields && typeof ocr.fields === 'object' ? Object.keys(ocr.fields).length : 0;
+    const ocrOk = ocrStatus === 'ok';
+    cards.push({
+      title: 'Document text (OCR)',
+      tone: ocrOk ? (ocr.average_confidence !== null && ocr.average_confidence !== undefined && Number(ocr.average_confidence) < 0.6 ? 'review' : 'clear') : (ocrStatus === 'no_text_detected' ? 'unknown' : 'unavailable'),
+      badge: ocrOk ? (fieldCount ? 'TEXT EXTRACTED' : 'TEXT FOUND') : (ocrStatus === 'no_text_detected' ? 'NO TEXT' : 'UNAVAILABLE'),
+      summary: ocrOk
+        ? `${fieldCount} field(s) read from the document${ocr.average_confidence !== null && ocr.average_confidence !== undefined ? ` · mean token confidence ${formatPercent(ocr.average_confidence)}` : ''}`
+        : (ocr.warning || 'OCR did not run on this image.'),
+      detail: ocrOk
+        ? [ocr.engine ? `Engine: ${ocr.engine}` : null, ocr.orientation_degrees ? `Auto-rotated ${ocr.orientation_degrees}°` : null, ocr.low_light_enhanced ? 'Low-light retry used' : null].filter(Boolean).join(' · ')
+        : null,
+      limits: 'OCR can misread characters. Confidence is an OCR score, not proof that a value is correct.',
+    });
+
+    const tampering = data.tampering || {};
+    const tamperPred = upper(tampering.prediction);
+    const regions = Array.isArray(tampering.suspicious_regions) ? tampering.suspicious_regions : [];
+    const indicators = tampering.indicators || {};
+    const metadata = tampering.metadata || {};
+    const metadataFlags = Array.isArray(metadata.flags) ? metadata.flags : [];
+    let tamperTone = 'unknown';
+    let tamperBadge = tamperPred || 'UNKNOWN';
+    if (tamperPred === 'TAMPERED') { tamperTone = 'flagged'; tamperBadge = 'FLAGGED'; }
+    else if (tamperPred === 'REAL') { tamperTone = 'clear'; tamperBadge = 'NO ANOMALY'; }
+    else if (tamperPred.includes('UNAVAILABLE')) { tamperTone = 'unavailable'; tamperBadge = 'MODEL UNAVAILABLE'; }
+    cards.push({
+      title: 'Document image tampering',
+      tone: tamperTone,
+      badge: tamperBadge,
+      summary: tamperPred === 'TAMPERED'
+        ? `${regions.length} suspicious region(s) highlighted on the evidence image`
+        : (tamperPred === 'REAL' ? 'No strong compression or tone patch cue found' : (tampering.note || 'Tampering analysis did not complete.')),
+      detail: [
+        tampering.mode ? `Method: ${tampering.mode}` : null,
+        indicators.tone_anomalies !== undefined ? `Tone anomalies: ${indicators.tone_anomalies}` : null,
+        metadataFlags.length ? `Metadata flags: ${metadataFlags.join(', ').replace(/_/g, ' ')}` : null,
+      ].filter(Boolean).join(' · ') || null,
+      limits: breakdown.tampering?.limitations || 'Compression and background-tone cues are heuristics, not proof of manipulation.',
+    });
+
+    const face = data.face_match;
+    if (!face) {
+      cards.push({
+        title: 'Face identity comparison',
+        tone: 'neutral',
+        badge: 'NOT REQUESTED',
+        summary: 'No reference face was supplied, or this scan mode skips identity matching.',
+        detail: null,
+        limits: 'A single photograph cannot verify identity. A 1:1 comparison needs two images and human review.',
+      });
+    } else {
+      const facePred = upper(face.prediction || face.decision);
+      const faceStatus = upper(face.status);
+      let faceTone = 'unknown';
+      let faceBadge = facePred || faceStatus || 'UNKNOWN';
+      if (facePred === 'MATCH') { faceTone = 'clear'; faceBadge = 'MATCH'; }
+      else if (facePred === 'MISMATCH' || facePred === 'IMPERSONATION') { faceTone = 'flagged'; faceBadge = 'MISMATCH'; }
+      else if (faceStatus === 'MODEL_UNAVAILABLE' || facePred === 'MODEL UNAVAILABLE') { faceTone = 'unavailable'; faceBadge = 'MODEL UNAVAILABLE'; }
+      else if (faceStatus === 'NO_FACE_DETECTED' || faceStatus === 'MULTIPLE_FACES_DETECTED') { faceTone = 'unknown'; faceBadge = faceStatus.replace(/_/g, ' '); }
+      else if (faceStatus === 'LOW_QUALITY_FACE') { faceTone = 'unknown'; faceBadge = 'LOW QUALITY FACE'; }
+      const cosine = Number(face.cosine_similarity);
+      cards.push({
+        title: 'Face identity comparison',
+        tone: faceTone,
+        badge: faceBadge,
+        summary: face.explanation || face.note || 'Face comparison result.',
+        detail: Number.isFinite(cosine)
+          ? `Similarity score ${cosine.toFixed(3)} · threshold ${Number(face.classification_threshold || 0).toFixed(2)} · document faces ${face.document_face_count ?? '—'} · reference faces ${face.selfie_face_count ?? '—'}`
+          : (face.note || null),
+        limits: `Similarity is not proof of identity. ${face.model_version ? `Model: ${face.model_version}.` : ''}`,
+      });
+    }
+
+    const deepfake = data.deepfake || {};
+    const dfPred = upper(deepfake.prediction);
+    const dfStatus = upper(deepfake.status);
+    let dfTone = 'unknown';
+    let dfBadge = dfPred || dfStatus || 'NOT CHECKED';
+    if (dfStatus === 'NOT_CHECKED' || dfPred === 'NOT CHECKED') { dfTone = 'neutral'; dfBadge = 'NOT REQUESTED'; }
+    else if (dfPred === 'CLEAR' || dfPred === 'REAL' || dfPred === 'REAL-LIKE') { dfTone = 'clear'; }
+    else if (dfPred.includes('SUSPICIOUS') || dfPred.includes('MANIPULATED') || dfPred.includes('DEEPFAKE') || dfPred.includes('SYNTHETIC')) { dfTone = 'flagged'; dfBadge = 'FLAGGED'; }
+    else if (dfPred === 'MODEL UNAVAILABLE' || dfStatus === 'FACE_DETECTOR_ERROR' || dfStatus === 'MODEL_UNAVAILABLE' || dfStatus === 'INVALID_IMAGE') { dfTone = 'unavailable'; dfBadge = 'MODEL UNAVAILABLE'; }
+    else if (dfStatus === 'NO_FACE_DETECTED' || dfPred === 'NO FACE DETECTED') { dfTone = 'unknown'; dfBadge = 'NO FACE DETECTED'; }
+    cards.push({
+      title: 'Face manipulation (deepfake)',
+      tone: dfTone,
+      badge: dfBadge,
+      summary: deepfake.note || (dfTone === 'unavailable' ? 'No deepfake model is installed. This is not a deepfake finding and not a pass.' : (dfPred || 'No face-authenticity result was returned.')),
+      detail: deepfake.face_count !== undefined && deepfake.face_count !== null ? `Faces in analysed image: ${deepfake.face_count}` : null,
+      limits: 'Face manipulation is a different problem from document tampering. No verdict is made without a working model.',
+    });
+
+    const validation = data.validation || {};
+    const valStatus = upper(validation.status);
+    const checks = Array.isArray(validation.checks) ? validation.checks : [];
+    const valCounts = (status) => checks.filter((check) => upper(check.status) === status).length;
+    cards.push({
+      title: 'Field and MRZ validation',
+      tone: valStatus === 'FAIL' ? 'flagged' : (valStatus === 'PASS' ? 'clear' : (valStatus ? 'review' : 'unavailable')),
+      badge: valStatus === 'FAIL' ? 'FLAGGED' : (valStatus === 'PASS' ? 'CLEAR' : (valStatus === 'WARNING' ? 'REVIEW' : 'UNAVAILABLE')),
+      summary: checks.length
+        ? `${valCounts('PASS')} passed · ${valCounts('WARNING')} warning · ${valCounts('FAIL')} failed rule(s)`
+        : (validation.reasons?.[0] || 'No rule results were returned.'),
+      detail: Array.isArray(validation.reasons) && validation.reasons.length ? validation.reasons.slice(0, 2).join(' ') : null,
+      limits: breakdown.validation?.limitations || 'Rule checks test extracted values and MRZ consistency. OCR misreads can cause false warnings.',
+    });
+
+    return cards.map((card) => `
+      <article class="signal-card signal-${esc(card.tone)}">
+        <div class="signal-card-head">
+          <span class="signal-card-title">${esc(card.title)}</span>
+          <span class="signal-outcome outcome-${esc(card.tone)}">${esc(card.badge)}</span>
+        </div>
+        <p class="signal-card-summary">${esc(card.summary)}</p>
+        ${card.detail ? `<p class="signal-card-detail">${esc(card.detail)}</p>` : ''}
+        <p class="signal-card-limits">${esc(card.limits)}</p>
+      </article>
+    `).join('');
+  };
+
   const reportSectionHtml = (data) => {
     const riskLevel = String(data.screening_risk || 'UNKNOWN').toUpperCase();
     const risk = data.risk_assessment || {};
     const scanMode = SCAN_MODES[normalizeScanMode(data.scan_mode)] || SCAN_MODES.full;
+    const reportVerdict = resolveVerdict(data);
     return `
       <section class="panel report-panel" id="report-panel" aria-labelledby="report-title" tabindex="-1">
         <div class="section-head">
@@ -1561,6 +2178,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <div class="report-row"><span>Timestamp</span><span>${esc(data.created_at ? formatTimestamp(data.created_at) : 'Stored with the result')}</span></div>
             <div class="report-row"><span>Runtime mode</span><span>${esc(defaultText(data.mode, 'Unknown'))}</span></div>
             <div class="report-row"><span>Scan mode</span><span>${esc(scanMode.label)}</span></div>
+            <div class="report-row"><span>Outcome</span><span><strong>${esc(reportVerdict.label)}</strong></span></div>
             <div class="report-row"><span>Risk</span><span>${riskBadgeHtml(riskLevel)} ${esc(data.risk_score ?? 0)}/100</span></div>
             <div class="report-row"><span>Manual review</span><span>${data.requires_manual_review === true ? 'Required' : (data.requires_manual_review === false ? 'Not flagged' : 'Not reported')}</span></div>
             <div class="report-row broad"><span>Recommended action</span><strong>${esc(data.recommended_action || data.evidence_breakdown?.recommended_action || 'Manual investigator review is recommended.')}</strong></div>
@@ -1626,21 +2244,30 @@ document.addEventListener('DOMContentLoaded', () => {
             </div>
           </div>
 
-          <div class="result-banner risk-${esc(riskLevel.toLowerCase())}">
-            <div class="banner-main">
-              <div class="banner-badges">
+          ${(() => { const verdict = resolveVerdict(data); return `
+          <div class="verdict-banner verdict-${esc(verdict.key.toLowerCase())}">
+            <div class="verdict-badge">
+              <span class="verdict-dot" aria-hidden="true"></span>
+              <span>${esc(verdict.label)}</span>
+            </div>
+            <div class="verdict-copy">
+              <p class="verdict-headline">${esc(verdict.headline)}</p>
+              <p class="verdict-description">${esc(data.verdict_explanation || verdict.description)}</p>
+              <div class="verdict-meta">
                 ${riskBadgeHtml(riskLevel)}
                 <span class="mode-tag">${esc(defaultText(data.mode, 'Unknown'))} mode</span>
                 <span class="mode-tag">${esc(scanMode.label)}</span>
+                <span class="mode-tag">${data.requires_manual_review === true ? 'Manual review required' : (data.requires_manual_review === false ? 'Manual review not flagged' : 'Manual review not reported')}</span>
               </div>
-              <div class="banner-title">${esc(riskLevel)} screening risk</div>
-              <div class="banner-subtext">${esc(data.requires_manual_review === true ? 'Manual review is required.' : (data.requires_manual_review === false ? 'Automated checks did not flag manual review, but human review remains appropriate.' : 'Manual-review status was not reported.'))}</div>
             </div>
-            <div class="banner-score-wrap">
-              <div class="score-value" role="img" aria-label="${esc(riskScore)} out of 100 engineering screening score">${esc(riskScore)}<span aria-hidden="true">/100</span></div>
-              <div class="score-caption">engineering screening score</div>
+            <div class="verdict-score">
+              <div class="score-value" role="img" aria-label="${esc(riskScore)} out of 100 screening risk score">${esc(riskScore)}<span aria-hidden="true">/100</span></div>
+              <div class="score-caption">screening risk score</div>
+              <div class="score-level">${esc(riskLevel)} risk</div>
             </div>
           </div>
+          <p class="verdict-legend">VERIFIED means all requested checks completed with no anomaly. FLAGGED means a check found suspicious evidence. UNKNOWN means a requested check did not complete. MODEL UNAVAILABLE means the requested models did not run. None of these is a legal authenticity verdict.</p>
+          <div class="signal-grid" aria-label="Check summary">${signalCardsHtml(data)}</div>`; })()}
 
           ${historyNote}
           ${faceQualityNotice}
@@ -1989,4 +2616,6 @@ document.addEventListener('DOMContentLoaded', () => {
   updateSelectedFileLabels();
   setStepPanel(1);
   checkHealth();
+  const savedActiveJob = readStoredActiveJob();
+  if (savedActiveJob) restoreActiveScreening(savedActiveJob);
 });

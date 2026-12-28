@@ -101,6 +101,8 @@ On Docker Desktop for Windows and macOS, bind-mount permissions are usually tran
 
 ## API
 
+See the [API guide](docs/api-guide.md) for copy-pasteable curl examples.
+
 | Method | Endpoint | Purpose |
 |---|---|---|
 | GET | `/api/health` | Service state and operating mode |
@@ -195,6 +197,12 @@ Set `API_KEY` in the environment to require a caller credential on protected `/a
 
 The dashboard sends the header when `window.PRAHARI_API_KEY` is set to a non-empty string before `frontend/js/app.js` loads. This is only a lightweight deployment gate: a key embedded in browser JavaScript is visible to every browser user. It is not user authentication or authorization. Production deployments need a server-side auth layer and must never commit a real key.
 
+## Realistic demo specimens
+
+The workbench demo cards are realistic synthetic FantasyID card images (`datasets/demo/fantasyid_*.jpg`, copied to `frontend/demo/`). They replace the older cartoon-style samples in the scenario list. FantasyID is a public CC BY 4.0 / CC0 research dataset with fictional personal data and realistic layouts and portraits; see `datasets/demo/ATTRIBUTION.md` for the exact rows, source links and changes. The legacy `demo_*.png` files stay as fixtures for existing tests.
+
+The OCR field parser accepts common realistic label and date forms (for example `Date of Birth` followed by `15 Jan 1983`, or bilingual labels where the Latin value is on a later line). Identity comparison can select the largest dominant portrait when a document also shows a small ghost portrait; reference/selfie images must still contain exactly one face. These are real pipeline changes, not demo-only shortcuts. Tampering detection is still the ELA/tone heuristic and does not detect realistic printed face swaps or inpainting; the deepfake model remains unavailable on the free backend. A manipulated card is therefore flagged only when a mismatching reference face or a field/date inconsistency is found.
+
 ## Limitations and next steps
 
 MRZ check digits only prove the OCR text is internally consistent. OCR errors, especially confused characters such as 0/O and 1/I, cause false check failures, so a failed MRZ check is a screening warning for manual review, never an authenticity verdict. Documents without a readable MRZ report `detected: false` and keep the existing behaviour.
@@ -276,23 +284,53 @@ JPEG resaving, screenshots, resizing, scan noise and ordinary texture can create
 
 A frontend-only Cloudflare deployment cannot provide screening history, report generation, or persistent uploads. No frontend code fakes these services when the backend is unreachable.
 
-## Production deployment: Cloudflare Pages + FastAPI
+## Production deployment: Vercel + FastAPI on Render
 
 Do not deploy the static frontend alone and assume that it also deploys the
-Python backend. The recommended production layout keeps the API on FastAPI and
-uses Cloudflare Pages as a secure static frontend plus a small API proxy.
+Python backend. The production layout keeps the API on FastAPI and serves the
+static frontend with a small same-origin API proxy.
 
-### Recommended architecture
+Live URLs for this repository:
+
+- Frontend (workbench): `https://prahari-workbench.vercel.app`
+- Backend (workbench): `https://prahari-workbench-api.onrender.com`
+- Legacy deployment (left unchanged): frontend `https://prahari-ai.vercel.app`, backend `https://prahari-api.onrender.com`
+
+The workbench deployment currently runs with `DEMO_MODE=true`. The health endpoint reports which optional engines are available; the heuristic tampering, validation and report workflows run in the backend, while unavailable OCR, face-match and deepfake models are reported explicitly and never replaced with fake passes.
+
+### Architecture
 
 1. **FastAPI backend on Render** using `render.yaml` or a Python web service.
+   - Repository: `ShubhiySharma/prahari-ai-fake-identity-document-screening-system`
+   - Branch: `main`
    - Build command: `python -m pip install -r requirements.txt`
    - Start command: `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`
    - Health check path: `/api/health`
    - Python version: 3.11.11
-2. **Cloudflare Pages** serves `frontend/` and the `/functions/api/[[path]].js`
-   proxy. The proxy forwards `/api/*` to Render and injects the API key from a
-   Pages secret. The browser never sees the key, and no browser CORS preflight
-   is needed for the normal Pages path.
+2. **Vercel** serves `frontend/` and runs the `api/proxy.mjs` function.
+   `vercel.json` routes `/api/*` to the function, keeps the original request
+   path, and the function forwards the request to Render with the API key from
+   Vercel environment variables. The browser never sees the key, and no browser
+   CORS preflight is needed.
+
+### Vercel configuration
+
+- Framework preset: Other (`vercel.json` sets `framework: null`)
+- Build command: `node scripts/build_frontend_config.mjs`
+- Output directory: `frontend`
+- Function: `api/proxy.mjs` (detected from the root `api/` directory)
+- Environment variables:
+  - `PRAHARI_BACKEND_URL` = `https://prahari-workbench-api.onrender.com`
+  - `PRAHARI_API_KEY` = the same value as the Render `API_KEY`, stored as a secret
+
+Leave `PRAHARI_API_BASE` unset for the Vercel proxy. The build script then
+writes an empty same-origin value, so the browser calls `/api/*` on Vercel.
+
+### Cloudflare Pages alternative
+
+**Cloudflare Pages** can serve the same `frontend/` directory with the
+`/functions/api/[[path]].js` proxy instead of Vercel. That proxy forwards
+`/api/*` to Render and injects the API key from a Pages secret.
 
 ### Backend environment variables
 
@@ -303,7 +341,7 @@ Set these in Render:
 | `DEMO_MODE` | `true` for the current demo/core-only deployment |
 | `MAX_UPLOAD_MB` | `10` |
 | `API_KEY` | A generated secret, for example `openssl rand -hex 32` |
-| `CORS_ORIGINS` | The exact Pages origin, for example `https://prahari.pages.dev` |
+| `CORS_ORIGINS` | The exact frontend origin, for example `https://prahari-workbench.vercel.app` |
 | `DATA_DIR` | Only when using a persistent volume, for example `/var/data` |
 
 `DATA_DIR` moves uploads, results and `audit.sqlite` together. Without it, the
@@ -312,12 +350,12 @@ may be left unset so it follows `DATA_DIR`.
 
 ### Cloudflare Pages configuration
 
-- Production branch: merge `feat/guided-forensic-workbench` into `main` first.
+- Production branch: `main`
 - Build command: `node scripts/build_frontend_config.mjs`
 - Build output directory: `frontend`
 - Functions directory: repository root `functions/` (Pages detects it automatically)
 - Runtime environment variables:
-  - `PRAHARI_BACKEND_URL` = the Render service URL, for example `https://prahari-api.onrender.com`
+  - `PRAHARI_BACKEND_URL` = the Render service URL, for example `https://prahari-workbench-api.onrender.com`
   - `PRAHARI_API_KEY` = the same value as backend `API_KEY`, stored as a secret
 
 Leave `PRAHARI_API_BASE` unset for the Pages proxy. `scripts/build_frontend_config.mjs`

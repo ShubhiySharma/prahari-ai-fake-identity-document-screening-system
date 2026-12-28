@@ -3,7 +3,7 @@
 # marked "sync: false" in the Render dashboard.
 services:
   - type: web
-    name: prahari-api
+    name: prahari-workbench-api
     runtime: python
     plan: free
     buildCommand: python -m pip install -r requirements.txt

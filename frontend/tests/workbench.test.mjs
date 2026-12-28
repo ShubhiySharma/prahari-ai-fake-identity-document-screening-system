@@ -384,7 +384,10 @@ test('frontend includes the guided workflow, explorer, viewer, history, and repo
     assert.ok(INDEX.includes(`id="${id}"`), `missing #${id}`);
   }
   assert.match(APP_JS, /scan_mode/);
-  assert.match(APP_JS, /\/api\/analyze/);
+  assert.match(APP_JS, /\/api\/screening\/jobs/);
+  assert.match(APP_JS, /Idempotency-Key/);
+  assert.match(APP_JS, /retry-poll-btn/);
+  assert.match(APP_JS, /cancel-btn/);
   assert.match(APP_JS, /\/api\/audit\/runs/);
   assert.match(APP_JS, /\/api\/result\//);
   assert.match(APP_JS, /\/api\/report\//);
