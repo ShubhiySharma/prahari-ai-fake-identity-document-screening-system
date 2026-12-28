@@ -600,7 +600,8 @@ code,
   font-size: 1.7rem;
 }
 
-.drop-content strong {
+.drop-content strong,
+.drop-content label {
   display: block;
   margin-bottom: 4px;
   font-size: 0.9rem;
@@ -2309,8 +2310,24 @@ code,
   }
 }
 
+
+
+
+/* Accessible announcements without changing the visual layout. */
+.screen-reader-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* ------------------------------------------------------------------ */
-/* Screening outcome verdict and check summary                          */
+/* Screening outcome verdict and check summary                        */
 /* ------------------------------------------------------------------ */
 
 .verdict-banner {
@@ -2538,6 +2555,7 @@ code,
   .verdict-banner {
     grid-template-columns: 1fr;
   }
+
   .verdict-score {
     text-align: left;
   }
