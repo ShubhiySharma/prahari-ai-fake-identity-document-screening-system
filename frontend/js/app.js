@@ -25,6 +25,7 @@ document.addEventListener('DOMContentLoaded', () => {
     historySignalStatus,
     statusClass,
     combineEvidenceStatuses,
+    deriveHealthStatus,
     createIdempotencyKey,
     pollDelayMs,
     jobStageStates,
@@ -36,6 +37,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const REQUEST_TIMEOUT_MS = Number(window.PRAHARI_REQUEST_TIMEOUT_MS) > 0
     ? Number(window.PRAHARI_REQUEST_TIMEOUT_MS)
     : 120000;
+  const HEALTH_REQUEST_TIMEOUT_MS = Number(window.PRAHARI_HEALTH_REQUEST_TIMEOUT_MS) > 0
+    ? Number(window.PRAHARI_HEALTH_REQUEST_TIMEOUT_MS)
+    : 5000;
   // Optional backend origin for a static frontend deployment. Set before
   // app.js loads: window.PRAHARI_API_BASE = 'https://backend.example.org'.
   // Cloudflare Pages serves only the frontend and cannot run the Python API.
@@ -88,9 +92,12 @@ document.addEventListener('DOMContentLoaded', () => {
   const qualityContinueBtn = document.querySelector('#quality-continue-btn');
   const rerunQualityBtn = document.querySelector('#rerun-quality-btn');
   const configBackBtn = document.querySelector('#config-back-btn');
-  const healthPill = document.querySelector('#health-pill');
-  const healthText = document.querySelector('#health-text');
-  const healthDot = document.querySelector('#health-dot');
+  const modePill = document.querySelector('#mode-pill');
+  const modeText = document.querySelector('#mode-text');
+  const modeDot = document.querySelector('#mode-dot');
+  const enginePill = document.querySelector('#engine-pill');
+  const engineText = document.querySelector('#engine-text');
+  const engineDot = document.querySelector('#engine-dot');
   const navScreening = document.querySelector('#nav-screening');
   const navHistory = document.querySelector('#nav-history');
   const screeningView = document.querySelector('#screening-view');
@@ -404,10 +411,19 @@ document.addEventListener('DOMContentLoaded', () => {
   // Backend health
   // -----------------------------------------------------------------------
 
-  const setHealth = (online, label) => {
-    if (healthText) healthText.textContent = label;
-    if (healthPill) healthPill.dataset.state = online ? 'online' : 'offline';
-    if (healthDot) healthDot.classList.toggle('offline', !online);
+  let healthRequestId = 0;
+  let healthController = null;
+
+  const setHealthStatus = (payload) => {
+    const status = deriveHealthStatus(payload);
+    if (modeText) modeText.textContent = status.modeLabel;
+    if (modePill) modePill.dataset.state = status.state;
+    if (modeDot) modeDot.classList.toggle('offline', status.state === 'offline');
+    if (engineText) engineText.textContent = status.engineLabel;
+    if (enginePill) enginePill.dataset.state = status.state;
+    if (engineDot) engineDot.classList.toggle('offline', status.state === 'offline');
+    const healthMode = document.querySelector('#runtime-mode-note');
+    if (healthMode) healthMode.textContent = status.modeNote;
   };
 
   // Free backend hosting can wake slowly. Retry before reporting offline so a
@@ -415,31 +431,47 @@ document.addEventListener('DOMContentLoaded', () => {
   const HEALTH_RETRY_DELAYS_MS = [2000, 4000, 8000];
 
   const checkHealth = async () => {
+    const requestId = ++healthRequestId;
     for (let attempt = 0; attempt <= HEALTH_RETRY_DELAYS_MS.length; attempt += 1) {
+      if (requestId !== healthRequestId) return;
+      const controller = new AbortController();
+      healthController = controller;
+      const timeoutId = window.setTimeout(
+        () => controller.abort(),
+        HEALTH_REQUEST_TIMEOUT_MS
+      );
       try {
-        const response = await fetch(apiUrl(API_BASE, '/api/health'), { headers: authHeaders() });
+        const response = await fetch(apiUrl(API_BASE, '/api/health'), {
+          headers: authHeaders(),
+          signal: controller.signal,
+        });
         if (!response.ok) throw new Error('Health request failed');
         const data = await response.json();
-        if (!data || data.status !== 'ok' || typeof data.mode !== 'string') {
-          throw new Error('Unexpected health response');
-        }
-        setHealth(true, `Backend online · ${data.mode}`);
-        const modeNote = data.mode === 'DEMO'
-          ? 'DEMO mode: heuristic and optional signals are labelled in the evidence explorer.'
-          : 'AI MODEL mode: check each signal block for its reported mode and availability.';
-        const healthMode = document.querySelector('#runtime-mode-note');
-        if (healthMode) healthMode.textContent = modeNote;
+        if (requestId !== healthRequestId || healthController !== controller) return;
+        const status = deriveHealthStatus(data);
+        if (status.state !== 'online') throw new Error('Unexpected health response');
+        setHealthStatus(data);
         return;
       } catch {
+        if (requestId !== healthRequestId || healthController !== controller) return;
         if (attempt < HEALTH_RETRY_DELAYS_MS.length) {
-          if (healthText) healthText.textContent = 'Checking backend…';
+          if (modeText) modeText.textContent = 'Checking mode…';
+          if (engineText) engineText.textContent = 'Checking engines…';
           await new Promise((resolve) => window.setTimeout(resolve, HEALTH_RETRY_DELAYS_MS[attempt]));
-          continue;
+        } else {
+          setHealthStatus(null);
         }
-        setHealth(false, 'Backend not reachable');
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (healthController === controller) healthController = null;
       }
     }
   };
+
+  window.addEventListener('beforeunload', () => {
+    healthRequestId += 1;
+    if (healthController) healthController.abort();
+  }, { once: true });
 
   // -----------------------------------------------------------------------
   // Demo scenarios and upload inputs

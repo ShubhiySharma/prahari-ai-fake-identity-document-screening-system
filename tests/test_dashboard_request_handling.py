@@ -86,3 +86,23 @@ def test_helpers_script_loads_before_app():
     assert 'src="/js/app.js"' in INDEX
     assert INDEX.index('src="/js/helpers.js"') < INDEX.index('src="/js/app.js"')
     assert "window.PrahariHelpers" in APP_JS
+
+
+def test_header_has_separate_mode_and_engine_pills():
+    assert 'id="mode-pill"' in INDEX
+    assert 'id="mode-text"' in INDEX
+    assert 'id="engine-pill"' in INDEX
+    assert 'id="engine-text"' in INDEX
+    assert "Checking mode…" in INDEX
+    assert "Checking engines…" in INDEX
+    assert "System Ready" not in INDEX
+    assert "AI Engine Active" not in INDEX
+
+
+def test_dashboard_health_request_is_short_timeout_and_cancellable():
+    assert "HEALTH_REQUEST_TIMEOUT_MS" in APP_JS
+    assert "signal: controller.signal" in APP_JS
+    assert "controller.abort()" in APP_JS
+    assert "beforeunload" in APP_JS
+    assert "deriveHealthStatus" in APP_JS
+    assert "setHealthStatus" in APP_JS

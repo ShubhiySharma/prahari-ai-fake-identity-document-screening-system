@@ -24,6 +24,7 @@ const {
   formatTimestamp,
   formatBytes,
   combineEvidenceStatuses,
+  deriveHealthStatus,
 } = helpers;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -155,6 +156,37 @@ test('API and image URL helpers stay relative or on the configured origin', () =
   assert.equal(safeImageRoute('/api/files/../secret'), null);
   assert.equal(safeImageRoute('/api/files/..\\secret'), null);
   assert.equal(imageUrl('', 'javascript:alert(1)'), null);
+});
+
+test('health status rendering covers demo, model, and failed payloads', () => {
+  const demo = deriveHealthStatus({
+    status: 'ok',
+    mode: 'DEMO',
+    engines: { ocr: false, face_model: false },
+  });
+  assert.equal(demo.state, 'online');
+  assert.equal(demo.modeLabel, 'DEMO');
+  assert.equal(demo.engineLabel, 'OCR: off | Face: off');
+
+  const model = deriveHealthStatus({
+    status: 'ok',
+    mode: 'AI MODEL',
+    engines: { ocr: true, face_model: true },
+  });
+  assert.equal(model.state, 'online');
+  assert.equal(model.modeLabel, 'AI MODEL');
+  assert.equal(model.engineLabel, 'OCR: on | Face: on');
+
+  for (const payload of [null, { status: 'error' }, {
+    status: 'ok',
+    mode: 'DEMO',
+    engines: { ocr: 'yes', face_model: false },
+  }]) {
+    const unavailable = deriveHealthStatus(payload);
+    assert.equal(unavailable.state, 'offline');
+    assert.equal(unavailable.modeLabel, 'Mode unavailable');
+    assert.equal(unavailable.engineLabel, 'Engines unavailable');
+  }
 });
 
 test('buildQuery skips empty values but keeps false and zero', () => {

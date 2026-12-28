@@ -916,6 +916,43 @@
     return 'unknown';
   };
 
+  const deriveHealthStatus = (payload) => {
+    if (!payload || payload.status !== 'ok') {
+      return {
+        state: 'offline',
+        modeLabel: 'Mode unavailable',
+        engineLabel: 'Engines unavailable',
+        modeNote: 'Backend unavailable: health and optional engine status could not be confirmed.',
+      };
+    }
+
+    const mode = payload.mode === 'DEMO' || payload.mode === 'AI MODEL'
+      ? payload.mode
+      : null;
+    const engines = payload.engines && typeof payload.engines === 'object'
+      ? payload.engines
+      : null;
+    if (!mode || !engines ||
+        typeof engines.ocr !== 'boolean' ||
+        typeof engines.face_model !== 'boolean') {
+      return {
+        state: 'offline',
+        modeLabel: 'Mode unavailable',
+        engineLabel: 'Engines unavailable',
+        modeNote: 'The backend health response was incomplete or invalid.',
+      };
+    }
+
+    return {
+      state: 'online',
+      modeLabel: mode,
+      engineLabel: `OCR: ${engines.ocr ? 'on' : 'off'} | Face: ${engines.face_model ? 'on' : 'off'}`,
+      modeNote: mode === 'DEMO'
+        ? 'DEMO mode: heuristic and optional signals are labelled in the evidence explorer.'
+        : 'AI MODEL mode: check each signal block for its reported mode and availability.',
+    };
+  };
+
   const createIdempotencyKey = () => {
     try {
       if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
@@ -1011,6 +1048,7 @@
     historySignalStatus,
     historyQuery,
     statusClass,
+    deriveHealthStatus,
     createIdempotencyKey,
     pollDelayMs,
     jobStageStates,
