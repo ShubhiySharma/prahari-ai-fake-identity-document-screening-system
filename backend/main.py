@@ -104,7 +104,8 @@ def health():
         else "Service is running in AI MODEL mode (DEMO_MODE=false)."
     )
     return {"status": "ok", "mode": mode, "message": message,
-            "engines": engine_availability()}
+            "engines": engine_availability(),
+            "max_upload_bytes": MAX_UPLOAD_BYTES}
 
 def _validate_image_file(destination: Path) -> None:
     """Check dimensions and readable pixels before OpenCV processing."""

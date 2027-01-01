@@ -64,7 +64,7 @@ uvicorn backend.main:app --reload
 
 Copy `.env.example` to `.env` if you need to change defaults. Settings currently read by the code:
 
-- `MAX_UPLOAD_MB` — upload size limit (default 10).
+- `MAX_UPLOAD_MB` — upload size limit, a whole number from 1 to 100 (default 10). Any other value fails startup.
 - `DEMO_MODE` — declared, but not yet used by the API (tracked in issue #5).
 - `DEEPFAKE_MODEL_ID` — Hugging Face checkpoint id for the deepfake adapter.
 - `HF_HOME` — cache directory for downloaded model files.

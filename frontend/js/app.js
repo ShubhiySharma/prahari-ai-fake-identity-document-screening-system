@@ -1,6 +1,8 @@
 document.addEventListener('DOMContentLoaded', () => {
   const H = window.PrahariHelpers;
   const {
+    setMaxUploadBytes,
+    uploadLimitLabel,
     validateFile,
     messageForStatus,
     mimeForFile,
@@ -426,6 +428,12 @@ document.addEventListener('DOMContentLoaded', () => {
     if (healthMode) healthMode.textContent = status.modeNote;
   };
 
+  const applyUploadLimit = (maxUploadBytes) => {
+    setMaxUploadBytes(maxUploadBytes);
+    const hint = document.querySelector('#upload-limit');
+    if (hint) hint.textContent = uploadLimitLabel();
+  };
+
   // Free backend hosting can wake slowly. Retry before reporting offline so a
   // cold start or a transient proxy error is not shown as a lost connection.
   const HEALTH_RETRY_DELAYS_MS = [2000, 4000, 8000];
@@ -450,6 +458,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (requestId !== healthRequestId || healthController !== controller) return;
         const status = deriveHealthStatus(data);
         if (status.state !== 'online') throw new Error('Unexpected health response');
+        applyUploadLimit(data.max_upload_bytes);
         setHealthStatus(data);
         return;
       } catch {

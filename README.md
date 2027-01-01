@@ -105,7 +105,7 @@ See the [API guide](docs/api-guide.md) for copy-pasteable curl examples.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| GET | `/api/health` | Service state and operating mode |
+| GET | `/api/health` | Service state, operating mode, and upload limit |
 | POST | `/api/analyze` | Document analysis; `document`, optional `selfie`, optional `scan_mode` (`quick`, `full`, `identity`, `integrity`; default `full`) |
 | POST | `/api/ocr` | OCR adapter only |
 | POST | `/api/tampering` | Compression-signal analysis only |
@@ -189,7 +189,7 @@ When a valid face is detected but fails a configured threshold, the response ret
 
 ## Security and privacy
 
-Uploads are streamed to disk in chunks and stopped as soon as the byte limit (default 10 MB, `MAX_UPLOAD_MB`) is exceeded, so an oversize body is never buffered in memory. File signatures must match the declared JPEG/PNG/WebP type, and decoded dimensions and pixel count are checked before processing (defaults: `MAX_IMAGE_PIXELS=25000000`, `MAX_IMAGE_DIMENSION=10000`). Failed uploads return HTTP 413 (size), 415 (type or signature mismatch) or 422 (unreadable, truncated or over the dimension/pixel limit) and leave no partial file in `uploads/`. Valid files keep UUID names, original status codes and response shapes, are never executed, and are served only through controlled routes. Do not log OCR content. `scripts/cleanup_uploads.py` removes artifacts older than 24 hours; schedule it locally or with your deployment scheduler. Use environment variables from `.env.example` for deployment configuration.
+Uploads are streamed to disk in chunks and stopped as soon as the byte limit (default 10 MB, `MAX_UPLOAD_MB`) is exceeded, so an oversize body is never buffered in memory. `MAX_UPLOAD_MB` must be a whole number from 1 to 100; any other value, including a blank one, stops startup with an error that names the setting. `/api/health` reports the limit as `max_upload_bytes`, and the dashboard uses it for its own check and messages (10 MB until health has loaded). File signatures must match the declared JPEG/PNG/WebP type, and decoded dimensions and pixel count are checked before processing (defaults: `MAX_IMAGE_PIXELS=25000000`, `MAX_IMAGE_DIMENSION=10000`). Failed uploads return HTTP 413 (size), 415 (type or signature mismatch) or 422 (unreadable, truncated or over the dimension/pixel limit) and leave no partial file in `uploads/`. Valid files keep UUID names, original status codes and response shapes, are never executed, and are served only through controlled routes. Do not log OCR content. `scripts/cleanup_uploads.py` removes artifacts older than 24 hours; schedule it locally or with your deployment scheduler. Use environment variables from `.env.example` for deployment configuration.
 
 ### Optional API key protection
 
@@ -339,7 +339,7 @@ Set these in Render:
 | Variable | Value |
 |---|---|
 | `DEMO_MODE` | `true` for the current demo/core-only deployment |
-| `MAX_UPLOAD_MB` | `10` |
+| `MAX_UPLOAD_MB` | `10` (a whole number from 1 to 100; anything else fails startup) |
 | `API_KEY` | A generated secret, for example `openssl rand -hex 32` |
 | `CORS_ORIGINS` | The exact frontend origin, for example `https://prahari-workbench.vercel.app` |
 | `DATA_DIR` | Only when using a persistent volume, for example `/var/data` |
