@@ -2,8 +2,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import shutil
+import tempfile
 import threading
 from datetime import datetime, timezone
 from typing import Literal
@@ -195,6 +197,47 @@ def _audit_metadata(result_id: str, result: AnalysisResponse, risk_assessment: d
 
 def public_file(path: Path) -> str: return f"/api/files/{path.name}"
 
+
+def _cleanup_artifacts(paths: list[Path | None]) -> None:
+    """Remove per-request files without masking the triggering error."""
+    for path in paths:
+        if path is None:
+            continue
+        try:
+            path.unlink(missing_ok=True)
+        except Exception:
+            logger.warning("Failed to remove artifact %s", path.name, exc_info=True)
+
+
+def _atomic_write_text(target: Path, content: str, created_artifacts: list[Path]) -> None:
+    """Write content to a same-directory temp file and publish it atomically."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, raw_tmp = tempfile.mkstemp(
+        prefix=f".{target.stem}_",
+        suffix=".tmp",
+        dir=str(target.parent),
+    )
+    tmp_path = Path(raw_tmp)
+    created_artifacts.append(tmp_path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        _cleanup_artifacts([tmp_path])
+        raise
+
+
+def _write_image_or_raise(path: Path, image_data, created_artifacts: list[Path]) -> None:
+    """Persist a generated OpenCV image and raise if writing fails."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    created_artifacts.append(path)
+    if not cv2.imwrite(str(path), image_data):
+        raise OSError(f"Failed to write image artifact {path.name}")
+
+
 @app.get("/api/files/{filename}", include_in_schema=False, dependencies=[Depends(require_api_key)])
 def files(filename: str):
     path = RESULTS / Path(filename).name
@@ -210,12 +253,14 @@ async def analyze(
     if scan_mode == "identity" and selfie is None:
         raise HTTPException(422, "Identity Verification mode requires a reference face image.")
     original_path = await save_image(document)
-    selfie_path = (
-        await save_image(selfie)
-        if selfie and scan_mode in {"full", "identity"}
-        else None
-    )
-    return await run_analysis(app, analyze_sync, original_path, selfie_path, scan_mode)
+    selfie_path: Path | None = None
+    try:
+        if selfie and scan_mode in {"full", "identity"}:
+            selfie_path = await save_image(selfie)
+        return await run_analysis(app, analyze_sync, original_path, selfie_path, scan_mode)
+    except Exception:
+        _cleanup_artifacts([original_path, selfie_path])
+        raise
 
 
 def _job_payload(job: dict) -> dict:
@@ -277,12 +322,15 @@ def _schedule_screening_job(job_id, original_path, selfie_path, scan_mode):
                 scan_mode,
             )
         except ScreeningCancelled:
+            _cleanup_artifacts([original_path, selfie_path])
             job_store.mark_cancelled(job_id)
             return
         except asyncio.CancelledError:
+            _cleanup_artifacts([original_path, selfie_path])
             job_store.fail(job_id, "JOB_INTERRUPTED", INTERRUPTED_MESSAGE)
             raise
         except Exception:
+            _cleanup_artifacts([original_path, selfie_path])
             logger.exception("Screening job %s failed", job_id)
             job_store.fail(
                 job_id,
@@ -484,92 +532,99 @@ def analyze_sync(
 
     image_id = uuid.uuid4().hex
     created_at = datetime.now(timezone.utc).isoformat()
-    run_stage("preprocessing")
-    image = cv2.imread(str(original_path))
-    processed = preprocess(image)
-    processed_path = RESULTS / f"{image_id}_processed.jpg"
-    cv2.imwrite(str(processed_path), processed)
-    run_stage("ocr")
-    ocr = guarded(extract_fields, str(processed_path))
-    run_stage("validation")
-    validation = validate(ocr)
+    created_artifacts: list[Path] = []
+    try:
+        run_stage("preprocessing")
+        image = cv2.imread(str(original_path))
+        processed = preprocess(image)
+        processed_path = RESULTS / f"{image_id}_processed.jpg"
+        _write_image_or_raise(processed_path, processed, created_artifacts)
+        run_stage("ocr")
+        ocr = guarded(extract_fields, str(processed_path))
+        run_stage("validation")
+        validation = validate(ocr)
 
-    # Modes only skip work they explicitly do not request. Full remains the
-    # backwards-compatible default and runs every available signal.
-    if scan_mode in {"full", "integrity"}:
-        run_stage("barcode")
-        barcode = screen_barcode(image, ocr)
-    else:
-        barcode = _skipped_barcode()
-    if barcode.get("matches_ocr_id") is False:
-        validation['checks'].append({'rule': 'Barcode matches OCR identifier', 'status': 'WARNING'})
-        validation['reasons'].append('Barcode payload differs from the OCR identifier; review manually.')
-        if validation['status'] == 'PASS':
-            validation['status'] = 'WARNING'
-    run_stage("tampering")
-    tampering, overlay = analyze_tampering(processed)
-    # Metadata is read from the untouched original upload, not the enhanced copy.
-    if isinstance(tampering, dict):
-        tampering["metadata"] = analyze_metadata(original_path)
-    heatmap_path = RESULTS / f"{image_id}_heatmap.jpg"
-    cv2.imwrite(str(heatmap_path), overlay)
+        # Modes only skip work they explicitly do not request. Full remains the
+        # backwards-compatible default and runs every available signal.
+        if scan_mode in {"full", "integrity"}:
+            run_stage("barcode")
+            barcode = screen_barcode(image, ocr)
+        else:
+            barcode = _skipped_barcode()
+        if barcode.get("matches_ocr_id") is False:
+            validation['checks'].append({'rule': 'Barcode matches OCR identifier', 'status': 'WARNING'})
+            validation['reasons'].append('Barcode payload differs from the OCR identifier; review manually.')
+            if validation['status'] == 'PASS':
+                validation['status'] = 'WARNING'
+        run_stage("tampering")
+        tampering, overlay = analyze_tampering(processed)
+        # Metadata is read from the untouched original upload, not the enhanced copy.
+        if isinstance(tampering, dict):
+            tampering["metadata"] = analyze_metadata(original_path)
+        heatmap_path = RESULTS / f"{image_id}_heatmap.jpg"
+        _write_image_or_raise(heatmap_path, overlay, created_artifacts)
 
-    want_deepfake = scan_mode in {"full", "identity"}
-    face_match = None
-    if selfie_path and want_deepfake:
-        # When a selfie is present, face authenticity is assessed on the live
-        # selfie (the biometric check). Do not run the document deepfake pass
-        # first because its result would be overwritten.
-        from backend.services.deepfake_service import analyze_deepfake
-        from backend.services.face_match_service import verify_faces
-        selfie_img = cv2.imread(str(selfie_path))
-        run_stage("face_verification")
-        face_match = guarded(verify_faces, image, selfie_img)
-        run_stage("deepfake")
-        deepfake = guarded(analyze_deepfake, selfie_img)
-    elif want_deepfake:
-        from backend.services.deepfake_service import analyze_deepfake
-        run_stage("deepfake")
-        deepfake = guarded(analyze_deepfake, processed)
-    else:
-        deepfake = _skipped_deepfake()
+        want_deepfake = scan_mode in {"full", "identity"}
+        face_match = None
+        if selfie_path and want_deepfake:
+            # When a selfie is present, face authenticity is assessed on the live
+            # selfie (the biometric check). Do not run the document deepfake pass
+            # first because its result would be overwritten.
+            from backend.services.deepfake_service import analyze_deepfake
+            from backend.services.face_match_service import verify_faces
+            selfie_img = cv2.imread(str(selfie_path))
+            run_stage("face_verification")
+            face_match = guarded(verify_faces, image, selfie_img)
+            run_stage("deepfake")
+            deepfake = guarded(analyze_deepfake, selfie_img)
+        elif want_deepfake:
+            from backend.services.deepfake_service import analyze_deepfake
+            run_stage("deepfake")
+            deepfake = guarded(analyze_deepfake, processed)
+        else:
+            deepfake = _skipped_deepfake()
 
-    run_stage("risk_assessment")
-    risk_assessment = assess_risk(
-        tampering=tampering,
-        identity=face_match,
-        deepfake=deepfake,
-        validation=validation,
-    )
-    result = AnalysisResponse(
-        id=image_id,
-        created_at=created_at,
-        scan_mode=scan_mode,
-        mode=runtime_mode(),
-        screening_risk=risk_assessment["risk_level"],
-        risk_score=risk_assessment["risk_score"],
-        verdict=risk_assessment.get("verdict"),
-        verdict_explanation=risk_assessment.get("verdict_explanation"),
-        reasons=risk_assessment["reasons"],
-        ocr=ocr,
-        barcode=barcode,
-        validation=validation,
-        tampering=tampering,
-        deepfake=deepfake,
-        face_match=face_match,
-        evidence_breakdown=risk_assessment.get("evidence_breakdown"),
-        summary_explanation=risk_assessment.get("summary_explanation"),
-        recommended_action=risk_assessment.get("recommended_action"),
-        requires_manual_review=risk_assessment.get("requires_manual_review"),
-        images={
-            "original": public_file(original_path) if original_path.parent == RESULTS else f"/api/upload/{original_path.name}",
-            "processed": public_file(processed_path),
-            "heatmap": public_file(heatmap_path),
-        },
-        disclaimer="Research/hackathon prototype. This assessment is not government verification or a legal determination of document authenticity.",
-    )
-    run_stage("saving_result")
-    (RESULTS / f"{image_id}.json").write_text(result.model_dump_json(indent=2, exclude={'barcode': {'raw_value'}}), encoding="utf-8")
+        run_stage("risk_assessment")
+        risk_assessment = assess_risk(
+            tampering=tampering,
+            identity=face_match,
+            deepfake=deepfake,
+            validation=validation,
+        )
+        result = AnalysisResponse(
+            id=image_id,
+            created_at=created_at,
+            scan_mode=scan_mode,
+            mode=runtime_mode(),
+            screening_risk=risk_assessment["risk_level"],
+            risk_score=risk_assessment["risk_score"],
+            verdict=risk_assessment.get("verdict"),
+            verdict_explanation=risk_assessment.get("verdict_explanation"),
+            reasons=risk_assessment["reasons"],
+            ocr=ocr,
+            barcode=barcode,
+            validation=validation,
+            tampering=tampering,
+            deepfake=deepfake,
+            face_match=face_match,
+            evidence_breakdown=risk_assessment.get("evidence_breakdown"),
+            summary_explanation=risk_assessment.get("summary_explanation"),
+            recommended_action=risk_assessment.get("recommended_action"),
+            requires_manual_review=risk_assessment.get("requires_manual_review"),
+            images={
+                "original": public_file(original_path) if original_path.parent == RESULTS else f"/api/upload/{original_path.name}",
+                "processed": public_file(processed_path),
+                "heatmap": public_file(heatmap_path),
+            },
+            disclaimer="Research/hackathon prototype. This assessment is not government verification or a legal determination of document authenticity.",
+        )
+        run_stage("saving_result")
+        result_json = result.model_dump_json(indent=2, exclude={'barcode': {'raw_value'}})
+        result_path = RESULTS / f"{image_id}.json"
+        _atomic_write_text(result_path, result_json, created_artifacts)
+    except BaseException:
+        _cleanup_artifacts(created_artifacts)
+        raise
     try:
         audit_store.record_run(_audit_metadata(image_id, result, risk_assessment))
     except Exception:
@@ -654,15 +709,38 @@ def upload_file(filename: str):
     if not path.is_file(): raise HTTPException(404, "Upload not found.")
     return FileResponse(path)
 
+async def _run_with_single_upload(document: UploadFile, fn, *prefix_args):
+    path = await save_image(document)
+    try:
+        return await run_analysis(app, fn, *prefix_args, path)
+    except Exception:
+        _cleanup_artifacts([path])
+        raise
+
+
+async def _run_with_document_and_selfie(document: UploadFile, selfie: UploadFile):
+    doc_path = await save_image(document)
+    selfie_path: Path | None = None
+    try:
+        selfie_path = await save_image(selfie)
+        return await run_analysis(app, identity_sync, doc_path, selfie_path)
+    except Exception:
+        _cleanup_artifacts([doc_path, selfie_path])
+        raise
+
+
 @app.post("/api/ocr", dependencies=[Depends(require_api_key)])
 async def ocr(document: UploadFile = File(...)):
     path = await save_image(document)
-    return await run_analysis(app, guarded, extract_fields, str(path))
+    try:
+        return await run_analysis(app, guarded, extract_fields, str(path))
+    except Exception:
+        _cleanup_artifacts([path])
+        raise
 
 @app.post("/api/tampering", dependencies=[Depends(require_api_key)])
 async def tampering(document: UploadFile = File(...)):
-    path = await save_image(document)
-    return await run_analysis(app, tampering_sync, path)
+    return await _run_with_single_upload(document, tampering_sync)
 
 
 def tampering_sync(path):
@@ -671,8 +749,7 @@ def tampering_sync(path):
 
 @app.post("/api/deepfake", dependencies=[Depends(require_api_key)])
 async def deepfake(document: UploadFile = File(...)):
-    path = await save_image(document)
-    return await run_analysis(app, deepfake_sync, path)
+    return await _run_with_single_upload(document, deepfake_sync)
 
 
 def deepfake_sync(path):
@@ -681,15 +758,11 @@ def deepfake_sync(path):
 
 @app.post("/api/face-match", dependencies=[Depends(require_api_key)])
 async def face_match(document: UploadFile = File(...), selfie: UploadFile = File(...)):
-    doc_path = await save_image(document)
-    selfie_path = await save_image(selfie)
-    return await run_analysis(app, identity_sync, doc_path, selfie_path)
+    return await _run_with_document_and_selfie(document, selfie)
 
 @app.post("/api/v2/verify-identity", dependencies=[Depends(require_api_key)])
 async def verify_identity_v2_endpoint(document: UploadFile = File(...), selfie: UploadFile = File(...)):
-    doc_path = await save_image(document)
-    selfie_path = await save_image(selfie)
-    return await run_analysis(app, identity_sync, doc_path, selfie_path)
+    return await _run_with_document_and_selfie(document, selfie)
 
 def identity_sync(doc_path, selfie_path):
     from backend.services.face_match_service import verify_faces
