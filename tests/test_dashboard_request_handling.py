@@ -33,12 +33,19 @@ def test_cancel_control_exists_and_aborts():
 
 
 def test_files_validated_before_upload():
-    assert "MAX_UPLOAD_BYTES = 10 * 1024 * 1024" in HELPERS_JS
     assert "validateFile = (file, label)" in HELPERS_JS
     for mime in ("image/png", "image/jpeg", "image/webp"):
         assert mime in HELPERS_JS
     assert "validateFile(docFile, 'Identity document')" in APP_JS
     assert "validateFile(selfieFile, 'Reference face')" in APP_JS
+
+
+def test_upload_limit_comes_from_health():
+    health_flow = APP_JS.split("const checkHealth = async", 1)[1].split("beforeunload", 1)[0]
+    assert "applyUploadLimit(data.max_upload_bytes)" in health_flow
+    assert "setMaxUploadBytes(maxUploadBytes)" in APP_JS
+    assert 'id="upload-limit"' in INDEX
+    assert "querySelector('#upload-limit')" in APP_JS
 
 
 def test_each_status_code_has_its_own_message():

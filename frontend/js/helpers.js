@@ -7,9 +7,20 @@
     root.PrahariHelpers = helpers;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, () => {
-  // Mirrors MAX_UPLOAD_BYTES in backend/core/config.py (10 MB default);
-  // the server still enforces it, this just fails fast before upload.
-  const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+  // Used until /api/health reports the limit the server really applies.
+  // The server still enforces it, this just fails fast before upload.
+  const DEFAULT_MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+  let maxUploadBytes = DEFAULT_MAX_UPLOAD_BYTES;
+
+  // Ignores a missing or unusable value, so an older backend or a bad
+  // response keeps the limit already in use.
+  const setMaxUploadBytes = (value) => {
+    if (Number.isSafeInteger(value) && value > 0) maxUploadBytes = value;
+    return maxUploadBytes;
+  };
+
+  const uploadLimitLabel = () => `${Number((maxUploadBytes / 1024 / 1024).toFixed(1))} MB`;
+
   const ALLOWED_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 
   const SCAN_MODES = {
@@ -60,9 +71,9 @@
       return `${label} must be a PNG, JPEG, or WebP image.`;
     }
     if (file.size === 0) return `${label} is empty. Choose a readable image.`;
-    if (file.size > MAX_UPLOAD_BYTES) {
+    if (file.size > maxUploadBytes) {
       const mb = (file.size / 1024 / 1024).toFixed(1);
-      return `${label} is ${mb} MB — the limit is 10 MB. Choose a smaller image.`;
+      return `${label} is ${mb} MB — the limit is ${uploadLimitLabel()}. Choose a smaller image.`;
     }
     return null;
   };
@@ -70,7 +81,7 @@
   const messageForStatus = (status, detail) => {
     const known = {
       401: 'Authentication is required for this request. Provide a valid API key and try again.',
-      413: 'That image is too large for the server (10 MB limit). Choose a smaller image and try again.',
+      413: `That image is too large for the server (${uploadLimitLabel()} limit). Choose a smaller image and try again.`,
       415: 'That file type is not supported. Upload a PNG, JPEG, or WebP image.',
       422: 'The server could not read that image. Check the file is a valid, uncorrupted image and try again.',
       500: 'The server hit an internal error while screening. Please try again in a moment.',
@@ -1012,7 +1023,9 @@
   };
 
   return {
-    MAX_UPLOAD_BYTES,
+    DEFAULT_MAX_UPLOAD_BYTES,
+    setMaxUploadBytes,
+    uploadLimitLabel,
     ALLOWED_TYPES,
     SCAN_MODES,
     EVIDENCE_STATUSES,

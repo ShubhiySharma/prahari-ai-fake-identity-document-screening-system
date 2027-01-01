@@ -20,9 +20,12 @@ curl.exe http://127.0.0.1:8000/api/health
   "engines": {
     "ocr": true,
     "face_model": true
-  }
+  },
+  "max_upload_bytes": 10485760
 }
 ```
+
+`max_upload_bytes` is the upload limit set by `MAX_UPLOAD_MB`.
 
 ## Analyze a document
 

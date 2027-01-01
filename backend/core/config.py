@@ -11,7 +11,33 @@ UPLOADS = DATA_DIR / "uploads"
 RESULTS = DATA_DIR / "results"
 JOBS = DATA_DIR / "jobs"
 FRONTEND = ROOT / "frontend"
-MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "10")) * 1024 * 1024
+DEFAULT_MAX_UPLOAD_MB = 10
+MAX_UPLOAD_MB_LIMIT = 100
+
+
+def parse_max_upload_mb(value: str | None) -> int:
+    """Parse MAX_UPLOAD_MB as a whole number of megabytes, 1 to 100.
+
+    Unset keeps the default. Anything else that is not a whole number in
+    range, including a blank value, fails startup so a typo cannot silently
+    block every upload or remove the size limit.
+    """
+    if value is None:
+        return DEFAULT_MAX_UPLOAD_MB
+    message = (
+        f"MAX_UPLOAD_MB must be a whole number from 1 to {MAX_UPLOAD_MB_LIMIT}, "
+        f"got {value!r}"
+    )
+    try:
+        parsed = int(value.strip())
+    except ValueError:
+        raise ValueError(message) from None
+    if not 1 <= parsed <= MAX_UPLOAD_MB_LIMIT:
+        raise ValueError(message)
+    return parsed
+
+
+MAX_UPLOAD_BYTES = parse_max_upload_mb(os.getenv("MAX_UPLOAD_MB")) * 1024 * 1024
 
 
 def parse_positive_int(name: str, value: str | None, default: int) -> int:

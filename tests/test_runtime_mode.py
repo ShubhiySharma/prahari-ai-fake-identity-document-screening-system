@@ -1,4 +1,6 @@
-"""DEMO_MODE must actually drive the reported mode (issue #5)."""
+"""Runtime settings: DEMO_MODE (issue #5) and MAX_UPLOAD_MB (issue #32)."""
+import os
+import subprocess
 import sys
 import types
 
@@ -27,6 +29,37 @@ def test_parse_demo_mode_defaults_to_demo(value):
 def test_parse_demo_mode_rejects_garbage(value):
     with pytest.raises(ValueError, match="DEMO_MODE"):
         config.parse_demo_mode(value)
+
+
+@pytest.mark.parametrize(
+    "value,expected", [(None, 10), ("1", 1), ("10", 10), (" 25 ", 25), ("100", 100)]
+)
+def test_parse_max_upload_mb_accepts_range_and_default(value, expected):
+    assert config.parse_max_upload_mb(value) == expected
+
+
+@pytest.mark.parametrize("value", ["", "  ", "0", "-1", "101", "5000", "abc", "1.5", "10MB"])
+def test_parse_max_upload_mb_rejects_bad_values(value):
+    with pytest.raises(ValueError, match="MAX_UPLOAD_MB must be a whole number from 1 to 100"):
+        config.parse_max_upload_mb(value)
+
+
+@pytest.mark.parametrize("value,starts", [("3", True), ("0", False), ("", False)])
+def test_max_upload_mb_is_checked_at_startup(tmp_path, value, starts):
+    result = subprocess.run(
+        [sys.executable, "-c", "from backend.core import config; print(config.MAX_UPLOAD_BYTES)"],
+        cwd=config.ROOT,
+        env={**os.environ, "MAX_UPLOAD_MB": value, "DATA_DIR": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if starts:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == str(3 * 1024 * 1024)
+    else:
+        assert result.returncode != 0
+        assert "ValueError: MAX_UPLOAD_MB must be" in result.stderr
 
 
 def test_runtime_mode_both_values(monkeypatch):
@@ -79,6 +112,20 @@ def test_health_mode_follows_config(runtime_client, monkeypatch, demo, expected)
     assert body["mode"] == expected
     assert set(body["engines"]) == {"ocr", "face_model"}
     assert all(isinstance(v, bool) for v in body["engines"].values())
+
+
+def test_health_reports_the_enforced_upload_limit(runtime_client, monkeypatch):
+    client, main = runtime_client
+    monkeypatch.setattr(main, "MAX_UPLOAD_BYTES", 2 * 1024 * 1024)
+    body = client.get("/api/health").json()
+    assert {"status", "mode", "message", "engines"} <= body.keys()
+    assert body["max_upload_bytes"] == 2 * 1024 * 1024
+    response = client.post(
+        "/api/ocr",
+        files={"document": ("doc.png", b"x" * (body["max_upload_bytes"] + 1), "image/png")},
+    )
+    assert response.status_code == 413
+    assert response.json()["detail"] == "Image must be between 1 byte and 2 MB."
 
 
 @pytest.mark.parametrize("demo,expected", [(True, "DEMO"), (False, "AI MODEL")])

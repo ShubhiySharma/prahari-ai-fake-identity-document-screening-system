@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import helpers from '../js/helpers.js';
 
 const {
-  MAX_UPLOAD_BYTES,
+  DEFAULT_MAX_UPLOAD_BYTES,
   ALLOWED_TYPES,
+  setMaxUploadBytes,
+  uploadLimitLabel,
   validateFile,
   messageForStatus,
   mimeForFile,
@@ -21,7 +23,7 @@ const makeFile = (name, type, size = 1024) => ({ name, type, size });
 
 test('exposes helpers through the browser namespace and module exports', () => {
   assert.equal(globalThis.PrahariHelpers, helpers);
-  assert.equal(MAX_UPLOAD_BYTES, 10 * 1024 * 1024);
+  assert.equal(DEFAULT_MAX_UPLOAD_BYTES, 10 * 1024 * 1024);
   assert.deepEqual(ALLOWED_TYPES, ['image/png', 'image/jpeg', 'image/webp']);
 });
 
@@ -59,17 +61,46 @@ test('validateFile rejects empty files and keeps the label', () => {
 
 test('validateFile accepts the exact 10 MB boundary and rejects larger files', () => {
   assert.equal(
-    validateFile(makeFile('document.png', 'image/png', MAX_UPLOAD_BYTES), 'Identity document'),
+    validateFile(makeFile('document.png', 'image/png', DEFAULT_MAX_UPLOAD_BYTES), 'Identity document'),
     null
   );
   assert.equal(
-    validateFile(makeFile('document.png', 'image/png', MAX_UPLOAD_BYTES + 1), 'Identity document'),
+    validateFile(makeFile('document.png', 'image/png', DEFAULT_MAX_UPLOAD_BYTES + 1), 'Identity document'),
     'Identity document is 10.0 MB — the limit is 10 MB. Choose a smaller image.'
   );
   assert.equal(
     validateFile(makeFile('document.png', 'image/png', 11 * 1024 * 1024), 'Identity document'),
     'Identity document is 11.0 MB — the limit is 10 MB. Choose a smaller image.'
   );
+});
+
+test('a server-reported limit changes the check and both messages', (t) => {
+  t.after(() => setMaxUploadBytes(DEFAULT_MAX_UPLOAD_BYTES));
+  const limit = 25 * 1024 * 1024;
+  assert.equal(setMaxUploadBytes(limit), limit);
+  assert.equal(uploadLimitLabel(), '25 MB');
+  assert.equal(validateFile(makeFile('document.png', 'image/png', limit), 'Identity document'), null);
+  assert.equal(
+    validateFile(makeFile('document.png', 'image/png', 26 * 1024 * 1024), 'Identity document'),
+    'Identity document is 26.0 MB — the limit is 25 MB. Choose a smaller image.'
+  );
+  assert.equal(
+    messageForStatus(413),
+    'That image is too large for the server (25 MB limit). Choose a smaller image and try again.'
+  );
+
+  setMaxUploadBytes(1024 * 1024);
+  assert.match(
+    validateFile(makeFile('selfie.png', 'image/png', 2 * 1024 * 1024), 'Reference face'),
+    /the limit is 1 MB/
+  );
+});
+
+test('a missing or unusable reported limit keeps the limit in use', () => {
+  for (const value of [undefined, null, 0, -1, 1.5, NaN, Infinity, '5242880', {}]) {
+    assert.equal(setMaxUploadBytes(value), DEFAULT_MAX_UPLOAD_BYTES);
+  }
+  assert.equal(uploadLimitLabel(), '10 MB');
 });
 
 test('validateFile returns null when no file is selected', () => {
